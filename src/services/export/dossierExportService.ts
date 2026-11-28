@@ -59,7 +59,11 @@ import {
   generateOfficialAppraisalMinutes,
   SCHOOL_USERS,
 } from '../business/appraisalWorkflowService';
-import { cleanLearningOutcomeText } from '../../data/matrixLessonCatalog';
+import {
+  buildSingleOutcomeSpecificationRows,
+  cleanLearningOutcomeText,
+  splitLessonOutcomes,
+} from '../../data/matrixLessonCatalog';
 import { generateExamVariants } from '../business/examGenerationEngine';
 
 export {
@@ -1854,113 +1858,152 @@ export async function generateDocxBlobForDocument(
       const selectedLessons = (row.lessonItems || []).filter((li) => li.selected);
 
       if (selectedLessons.length === 0) {
-        const cleanRowYccd = cleanLearningOutcomeText(
+        const fallbackOutcomes = splitLessonOutcomes(
           row.learningOutcomeText,
-          row.knowledgeUnit
+          row.knowledgeUnit,
+          exam.subject
         );
-        const rowCells: TableCell[] = [
-          createTableCell(`${idx + 1}`, template, {
-            alignment: AlignmentType.CENTER,
-          }),
-          createTableCell(
-            `${row.chapterCode ? `${row.chapterCode}: ` : ''}${row.topicTitle}`,
-            template,
-            { bold: true }
-          ),
-          createTableCell(row.knowledgeUnit || row.topicTitle, template),
-          createTableCell(
-            formatMathForOfficeDocument(cleanRowYccd),
-            template
-          ),
-        ];
+        const safeOutcomes =
+          fallbackOutcomes.length > 0
+            ? fallbackOutcomes
+            : [
+                cleanLearningOutcomeText(
+                  row.learningOutcomeText,
+                  row.knowledgeUnit,
+                  exam.subject
+                ),
+              ];
 
-        MATRIX_FORMAT_GROUPS.forEach((fg) => {
-          MATRIX_LEVEL_COLUMNS.forEach((lv) => {
-            const c = activeGroups.includes(fg.code)
-              ? row.cells.find(
-                  (cell) =>
-                    cell.formatGroup === fg.code && cell.levelColumn === lv.code
-                )
-              : undefined;
-            const count = c?.questionCount || 0;
+        safeOutcomes.forEach((singleOut, oIdx) => {
+          const isFirstOut = oIdx === 0;
+          const rowCells: TableCell[] = [];
+          if (isFirstOut) {
             rowCells.push(
-              createTableCell(count > 0 ? `${count}` : '-', template, {
-                bold: count > 0,
+              createTableCell(`${idx + 1}`, template, {
                 alignment: AlignmentType.CENTER,
+                rowSpan: safeOutcomes.length,
+              }),
+              createTableCell(
+                `${row.chapterCode ? `${row.chapterCode}: ` : ''}${row.topicTitle}`,
+                template,
+                { bold: true, rowSpan: safeOutcomes.length }
+              ),
+              createTableCell(row.knowledgeUnit || row.topicTitle, template, {
+                rowSpan: safeOutcomes.length,
               })
             );
-          });
+          }
+
+          rowCells.push(
+            createTableCell(
+              `${safeOutcomes.length > 1 ? '- ' : ''}${formatMathForOfficeDocument(singleOut)}`,
+              template
+            )
+          );
+
+          if (isFirstOut) {
+            MATRIX_FORMAT_GROUPS.forEach((fg) => {
+              MATRIX_LEVEL_COLUMNS.forEach((lv) => {
+                const c = activeGroups.includes(fg.code)
+                  ? row.cells.find(
+                      (cell) =>
+                        cell.formatGroup === fg.code &&
+                        cell.levelColumn === lv.code
+                    )
+                  : undefined;
+                const count = c?.questionCount || 0;
+                rowCells.push(
+                  createTableCell(count > 0 ? `${count}` : '-', template, {
+                    bold: count > 0,
+                    alignment: AlignmentType.CENTER,
+                    rowSpan: safeOutcomes.length,
+                  })
+                );
+              });
+            });
+
+            rowCells.push(
+              createTableCell(`${rStat?.questionCount || 0}`, template, {
+                bold: true,
+                alignment: AlignmentType.CENTER,
+                rowSpan: safeOutcomes.length,
+              }),
+              createTableCell(`${(rStat?.points || 0).toFixed(2)}`, template, {
+                bold: true,
+                alignment: AlignmentType.CENTER,
+                rowSpan: safeOutcomes.length,
+              })
+            );
+          }
+
+          specTableRows.push(new TableRow({ children: rowCells }));
         });
-
-        rowCells.push(
-          createTableCell(`${rStat?.questionCount || 0}`, template, {
-            bold: true,
-            alignment: AlignmentType.CENTER,
-          }),
-          createTableCell(`${(rStat?.points || 0).toFixed(2)}`, template, {
-            bold: true,
-            alignment: AlignmentType.CENTER,
-          })
-        );
-
-        specTableRows.push(new TableRow({ children: rowCells }));
         return;
       }
 
-      selectedLessons.forEach((li, lIdx) => {
-        const isFirst = lIdx === 0;
+      const specEntries = buildSingleOutcomeSpecificationRows(
+        selectedLessons,
+        exam.subject
+      );
+
+      specEntries.forEach((entry, eIdx) => {
+        const li = entry.item;
+        const isFirstChapterRow = eIdx === 0;
         const lessonCells = li.cells || [];
         let lessonQuestions = 0;
         let lessonPoints = 0;
-        activeGroups.forEach((fg) => {
-          MATRIX_LEVEL_COLUMNS.forEach((lv) => {
-            const c = lessonCells.find(
-              (cell) => cell.formatGroup === fg && cell.levelColumn === lv.code
-            );
-            lessonQuestions += c?.questionCount || 0;
-            lessonPoints = exactAdd(lessonPoints, c?.points || 0);
+        if (!entry.isSubSplitLine) {
+          activeGroups.forEach((fg) => {
+            MATRIX_LEVEL_COLUMNS.forEach((lv) => {
+              const c = lessonCells.find(
+                (cell) => cell.formatGroup === fg && cell.levelColumn === lv.code
+              );
+              lessonQuestions += c?.questionCount || 0;
+              lessonPoints = exactAdd(lessonPoints, c?.points || 0);
+            });
           });
-        });
-
-        const yccdText = cleanLearningOutcomeText(
-          li.learningOutcomeText,
-          li.lessonName
-        );
-        const outcomeBadge =
-          (li.totalOutcomesInLesson || 1) > 1
-            ? ` (YCCĐ ${li.outcomeIndex || 1}/${li.totalOutcomesInLesson})`
-            : '';
+        }
 
         const rowCells: TableCell[] = [];
-        if (isFirst) {
+        if (isFirstChapterRow) {
           rowCells.push(
             createTableCell(`${idx + 1}`, template, {
               alignment: AlignmentType.CENTER,
-              rowSpan: selectedLessons.length,
+              rowSpan: specEntries.length,
             }),
             createTableCell(
               `${row.chapterCode ? `${row.chapterCode}: ` : ''}${row.topicTitle}`,
               template,
-              { bold: true, rowSpan: selectedLessons.length }
+              { bold: true, rowSpan: specEntries.length }
+            )
+          );
+        }
+        if (entry.isFirstInLesson) {
+          rowCells.push(
+            createTableCell(
+              `${entry.lessonName} (${entry.periodsCount} tiết)`,
+              template,
+              { rowSpan: entry.lessonRowSpan }
             )
           );
         }
         rowCells.push(
           createTableCell(
-            `${li.lessonName} (${li.periodsCount} tiết)${outcomeBadge}`,
+            `${entry.totalOutcomesInLesson > 1 ? '- ' : ''}${formatMathForOfficeDocument(entry.outcomeText)}`,
             template
-          ),
-          createTableCell(formatMathForOfficeDocument(yccdText), template)
+          )
         );
 
         MATRIX_FORMAT_GROUPS.forEach((fg) => {
           MATRIX_LEVEL_COLUMNS.forEach((lv) => {
-            const c = activeGroups.includes(fg.code)
-              ? lessonCells.find(
-                  (cell) =>
-                    cell.formatGroup === fg.code && cell.levelColumn === lv.code
-                )
-              : undefined;
+            const c =
+              !entry.isSubSplitLine && activeGroups.includes(fg.code)
+                ? lessonCells.find(
+                    (cell) =>
+                      cell.formatGroup === fg.code &&
+                      cell.levelColumn === lv.code
+                  )
+                : undefined;
             const count = c?.questionCount || 0;
             rowCells.push(
               createTableCell(count > 0 ? `${count}` : '-', template, {
@@ -1972,14 +2015,22 @@ export async function generateDocxBlobForDocument(
         });
 
         rowCells.push(
-          createTableCell(`${lessonQuestions}`, template, {
-            bold: true,
-            alignment: AlignmentType.CENTER,
-          }),
-          createTableCell(`${lessonPoints.toFixed(2)}`, template, {
-            bold: true,
-            alignment: AlignmentType.CENTER,
-          })
+          createTableCell(
+            !entry.isSubSplitLine ? `${lessonQuestions}` : '-',
+            template,
+            {
+              bold: !entry.isSubSplitLine,
+              alignment: AlignmentType.CENTER,
+            }
+          ),
+          createTableCell(
+            !entry.isSubSplitLine ? `${lessonPoints.toFixed(2)}` : '-',
+            template,
+            {
+              bold: !entry.isSubSplitLine,
+              alignment: AlignmentType.CENTER,
+            }
+          )
         );
 
         specTableRows.push(new TableRow({ children: rowCells }));
@@ -3592,63 +3643,88 @@ export function generateXlsxBlobForDocument(
       const selectedLessons = (r.lessonItems || []).filter((li) => li.selected);
 
       if (selectedLessons.length === 0) {
-        const dataRow: (string | number)[] = [
-          idx + 1,
-          `${r.chapterCode ? `${r.chapterCode}: ` : ''}${r.topicTitle}`,
-          r.knowledgeUnit || r.topicTitle,
-          `[${r.learningOutcomeCode}] ${formatMathForOfficeDocument(
-            r.learningOutcomeText
-          )}`,
-        ];
-        MATRIX_FORMAT_GROUPS.forEach((fg) => {
-          MATRIX_LEVEL_COLUMNS.forEach((lv) => {
-            const c = activeGroups.includes(fg.code)
-              ? r.cells.find(
-                  (cell) =>
-                    cell.formatGroup === fg.code && cell.levelColumn === lv.code
-                )
-              : undefined;
-            dataRow.push(c?.questionCount || 0);
+        const fallbackOutcomes = splitLessonOutcomes(
+          r.learningOutcomeText,
+          r.knowledgeUnit,
+          exam.subject
+        );
+        const safeOutcomes =
+          fallbackOutcomes.length > 0
+            ? fallbackOutcomes
+            : [
+                cleanLearningOutcomeText(
+                  r.learningOutcomeText,
+                  r.knowledgeUnit,
+                  exam.subject
+                ),
+              ];
+        safeOutcomes.forEach((singleOut, oIdx) => {
+          const isFirstOut = oIdx === 0;
+          const dataRow: (string | number)[] = [
+            idx + 1,
+            `${r.chapterCode ? `${r.chapterCode}: ` : ''}${r.topicTitle}`,
+            r.knowledgeUnit || r.topicTitle,
+            formatMathForOfficeDocument(singleOut),
+          ];
+          MATRIX_FORMAT_GROUPS.forEach((fg) => {
+            MATRIX_LEVEL_COLUMNS.forEach((lv) => {
+              const c =
+                isFirstOut && activeGroups.includes(fg.code)
+                  ? r.cells.find(
+                      (cell) =>
+                        cell.formatGroup === fg.code &&
+                        cell.levelColumn === lv.code
+                    )
+                  : undefined;
+              dataRow.push(c?.questionCount || 0);
+            });
           });
+          dataRow.push(
+            isFirstOut ? rStat?.questionCount || 0 : 0,
+            isFirstOut ? rStat?.points || 0 : 0
+          );
+          sheetData.push(dataRow);
         });
-        dataRow.push(rStat?.questionCount || 0, rStat?.points || 0);
-        sheetData.push(dataRow);
         return;
       }
 
-      selectedLessons.forEach((li) => {
+      const specEntries = buildSingleOutcomeSpecificationRows(
+        selectedLessons,
+        exam.subject
+      );
+      specEntries.forEach((entry) => {
+        const li = entry.item;
         const lessonCells = li.cells || [];
         let lessonQuestions = 0;
         let lessonPoints = 0;
-        activeGroups.forEach((fg) => {
-          MATRIX_LEVEL_COLUMNS.forEach((lv) => {
-            const c = lessonCells.find(
-              (cell) => cell.formatGroup === fg && cell.levelColumn === lv.code
-            );
-            lessonQuestions += c?.questionCount || 0;
-            lessonPoints = exactAdd(lessonPoints, c?.points || 0);
+        if (!entry.isSubSplitLine) {
+          activeGroups.forEach((fg) => {
+            MATRIX_LEVEL_COLUMNS.forEach((lv) => {
+              const c = lessonCells.find(
+                (cell) => cell.formatGroup === fg && cell.levelColumn === lv.code
+              );
+              lessonQuestions += c?.questionCount || 0;
+              lessonPoints = exactAdd(lessonPoints, c?.points || 0);
+            });
           });
-        });
-        const yccdCode = li.learningOutcomeCode || r.learningOutcomeCode;
-        const yccdText = cleanLearningOutcomeText(
-          li.learningOutcomeText,
-          li.lessonName
-        );
+        }
 
         const dataRow: (string | number)[] = [
           idx + 1,
           `${r.chapterCode ? `${r.chapterCode}: ` : ''}${r.topicTitle}`,
-          `${li.lessonName} (${li.periodsCount} tiết)`,
-          `[${yccdCode}] ${formatMathForOfficeDocument(yccdText)}`,
+          `${entry.lessonName} (${entry.periodsCount} tiết)`,
+          formatMathForOfficeDocument(entry.outcomeText),
         ];
         MATRIX_FORMAT_GROUPS.forEach((fg) => {
           MATRIX_LEVEL_COLUMNS.forEach((lv) => {
-            const c = activeGroups.includes(fg.code)
-              ? lessonCells.find(
-                  (cell) =>
-                    cell.formatGroup === fg.code && cell.levelColumn === lv.code
-                )
-              : undefined;
+            const c =
+              !entry.isSubSplitLine && activeGroups.includes(fg.code)
+                ? lessonCells.find(
+                    (cell) =>
+                      cell.formatGroup === fg.code &&
+                      cell.levelColumn === lv.code
+                  )
+                : undefined;
             dataRow.push(c?.questionCount || 0);
           });
         });

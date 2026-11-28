@@ -14019,7 +14019,24 @@ Hãy trả về danh sách các nhận định chuyên môn (aiFindings) nếu p
     multiTenantDb = loadMultiTenantDb();
     ensureTeacherPermissionStoreAndTestAccounts();
     const { userId } = req.params;
-    const profile = buildTeacherPermissionProfile(userId);
+    let profile = buildTeacherPermissionProfile(userId);
+    if (!profile) {
+      const emailParam = String(req.query.email || '').trim().toLowerCase();
+      const usernameParam = String(req.query.username || '').trim().toLowerCase();
+      const collections = multiTenantDb.collections as Record<string, any[]>;
+      const matchedUser = (collections.Users || []).find((u: any) => {
+        if (emailParam && String(u?.email || '').trim().toLowerCase() === emailParam) {
+          return true;
+        }
+        if (usernameParam && String(u?.username || '').trim().toLowerCase() === usernameParam) {
+          return true;
+        }
+        return false;
+      });
+      if (matchedUser?.id) {
+        profile = buildTeacherPermissionProfile(String(matchedUser.id));
+      }
+    }
     if (!profile) {
       res.status(404).json({
         ok: false,

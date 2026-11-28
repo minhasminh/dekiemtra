@@ -61,9 +61,9 @@ import {
   getFormatLabel,
   getRuleSetForLevel,
   isQuestionUsedInOfficialExam,
-  PRIMARY_VALID_GRADES_BY_SUBJECT,
   validateQuestionByLevelRules,
 } from '../services/business/assessmentRules';
+import { resolveTeacherScope } from '../services/business/teacherScopeUtils';
 import {
   extractQuestionsFromDocumentText,
   ImportItemDraft,
@@ -88,14 +88,18 @@ import { SmartExamImportWorkspace } from './SmartExamImportWorkspace';
 import { SEED_CURRICULUM_TOPICS } from '../data/seedData';
 import {
   areSubjectNamesEquivalent,
+  buildDeduplicatedTopicOptions,
   cleanSingleTopicOrChapterTitle,
+  doesQuestionTopicMatchOption,
   extractCleanTopicTitles,
   formatTopicOptionDisplay,
   getSelectableLessonsForMatrix,
   groupLessonsByChapter,
   MatrixChapterGroup,
   normalizeCanonicalSubjectName,
+  normalizeTopicCoreKey,
   SelectableMatrixLesson,
+  TopicFilterOption,
 } from '../data/matrixLessonCatalog';
 
 export interface QuestionBankWorkspaceProps {
@@ -260,77 +264,29 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
   const [formSubject, setFormSubject] = useState<string>((savedDraft?.formSubject as string) || 'Toán');
 
   // MỤC II: Giới hạn Cấp học, Môn học và Khối lớp theo phân quyền của Giáo viên & Cấp học của Trường
-  const isScopeRestricted = Boolean(
-    enforceTeacherScope &&
-      ((teacherPermissionProfile && teacherPermissionProfile.subjectAllocations.length > 0) ||
-        (userAssignedSubjects && userAssignedSubjects.length > 0))
+  const teacherScope = useMemo(
+    () =>
+      resolveTeacherScope({
+        enforceTeacherScope,
+        teacherPermissionProfile,
+        schoolAllowedGrades,
+        userAssignedSubjects,
+        userAssignedGrades,
+        fallbackObservedGrades: topics.map((t) => Number(t.grade)),
+      }),
+    [
+      enforceTeacherScope,
+      teacherPermissionProfile,
+      schoolAllowedGrades,
+      userAssignedSubjects,
+      userAssignedGrades,
+      topics,
+    ]
   );
 
-  const effectiveSchoolGrades = useMemo<number[]>(() => {
-    if (schoolAllowedGrades && schoolAllowedGrades.length > 0) {
-      return schoolAllowedGrades;
-    }
-    if (topics.length > 0) {
-      const gSet = new Set<number>(topics.map((t) => Number(t.grade)));
-      const arr = Array.from(gSet).sort((a, b) => a - b);
-      if (arr.length > 0) return arr;
-    }
-    return [1, 2, 3, 4, 5, 6, 7, 8, 9];
-  }, [schoolAllowedGrades, topics]);
-
-  const allowedEditorLevels = useMemo<EducationLevelId[]>(() => {
-    const schoolLvls: EducationLevelId[] = [];
-    if (effectiveSchoolGrades.some((g) => g >= 1 && g <= 5)) {
-      schoolLvls.push(EducationLevelId.PRIMARY);
-    }
-    if (effectiveSchoolGrades.some((g) => g >= 6 && g <= 9)) {
-      schoolLvls.push(EducationLevelId.LOWER_SECONDARY);
-    }
-    const baseSchoolLvls: EducationLevelId[] =
-      schoolLvls.length > 0
-        ? schoolLvls
-        : [EducationLevelId.PRIMARY, EducationLevelId.LOWER_SECONDARY];
-
-    if (isScopeRestricted) {
-      const lvls: EducationLevelId[] = [];
-      if (teacherPermissionProfile && teacherPermissionProfile.subjectAllocations.length > 0) {
-        if (
-          teacherPermissionProfile.educationLevels.includes('PRIMARY') &&
-          baseSchoolLvls.includes(EducationLevelId.PRIMARY)
-        ) {
-          lvls.push(EducationLevelId.PRIMARY);
-        }
-        if (
-          teacherPermissionProfile.educationLevels.includes('LOWER_SECONDARY') &&
-          baseSchoolLvls.includes(EducationLevelId.LOWER_SECONDARY)
-        ) {
-          lvls.push(EducationLevelId.LOWER_SECONDARY);
-        }
-      } else if (userAssignedGrades && userAssignedGrades.length > 0) {
-        const uGrades = userAssignedGrades.map(Number);
-        if (
-          uGrades.some((g) => g >= 1 && g <= 5) &&
-          baseSchoolLvls.includes(EducationLevelId.PRIMARY)
-        ) {
-          lvls.push(EducationLevelId.PRIMARY);
-        }
-        if (
-          uGrades.some((g) => g >= 6 && g <= 9) &&
-          baseSchoolLvls.includes(EducationLevelId.LOWER_SECONDARY)
-        ) {
-          lvls.push(EducationLevelId.LOWER_SECONDARY);
-        }
-      }
-      if (lvls.length > 0) return lvls;
-    }
-
-    return baseSchoolLvls;
-  }, [
-    effectiveSchoolGrades,
-    isScopeRestricted,
-    teacherPermissionProfile,
-    userAssignedGrades,
-  ]);
+  const isScopeRestricted = teacherScope.isRestricted;
+  const effectiveSchoolGrades = teacherScope.effectiveSchoolGrades;
+  const allowedEditorLevels = teacherScope.allowedLevels;
 
   // Đồng bộ Bộ lọc cấp học (2. Bộ lọc cấp học) theo phân quyền
   useEffect(() => {
@@ -350,89 +306,10 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
     return allowedEditorLevels;
   }, [filterLevel, allowedEditorLevels]);
 
-  const allowedFilterGrades = useMemo<number[]>(() => {
-    const levelGrades = effectiveSchoolGrades.filter((g) => {
-      if (g >= 1 && g <= 5) return activeFilterLevels.includes(EducationLevelId.PRIMARY);
-      if (g >= 6 && g <= 9) return activeFilterLevels.includes(EducationLevelId.LOWER_SECONDARY);
-      return false;
-    });
-
-    let candidateGrades = levelGrades;
-
-    if (isScopeRestricted) {
-      if (teacherPermissionProfile && teacherPermissionProfile.subjectAllocations.length > 0) {
-        const targetLvlStrings = activeFilterLevels.map((l) =>
-          l === EducationLevelId.PRIMARY ? 'PRIMARY' : 'LOWER_SECONDARY'
-        );
-        const matchingAllocs = teacherPermissionProfile.subjectAllocations.filter((a) => {
-          if (!targetLvlStrings.includes(a.educationLevelId)) return false;
-          if (filterSubject !== 'ALL') {
-            return areSubjectNamesEquivalent(a.subjectName, filterSubject);
-          }
-          return true;
-        });
-        const grantedGrades = Array.from(
-          new Set(matchingAllocs.flatMap((a) => a.grades.map(Number)))
-        )
-          .filter((g) => levelGrades.includes(g))
-          .sort((a, b) => a - b);
-
-        if (grantedGrades.length > 0) {
-          candidateGrades = grantedGrades;
-        } else {
-          const fallbackAllocs = teacherPermissionProfile.subjectAllocations.filter((a) =>
-            targetLvlStrings.includes(a.educationLevelId)
-          );
-          const fallbackGrades = Array.from(
-            new Set(fallbackAllocs.flatMap((a) => a.grades.map(Number)))
-          )
-            .filter((g) => levelGrades.includes(g))
-            .sort((a, b) => a - b);
-          if (fallbackGrades.length > 0) {
-            candidateGrades = fallbackGrades;
-          }
-        }
-      } else if (userAssignedGrades && userAssignedGrades.length > 0) {
-        const uGrades = userAssignedGrades
-          .map(Number)
-          .filter((g) => levelGrades.includes(g))
-          .sort((a, b) => a - b);
-        if (uGrades.length > 0) {
-          candidateGrades = uGrades;
-        }
-      }
-    }
-
-    // Nếu đang lọc 1 môn cụ thể của bậc Tiểu học có giới hạn khối lớp theo chương trình GDPT 2018 (VD: Khoa học lớp 4-5, TN&XH lớp 1-3, Tin học lớp 3-5)
-    if (
-      filterSubject !== 'ALL' &&
-      activeFilterLevels.length === 1 &&
-      activeFilterLevels[0] === EducationLevelId.PRIMARY
-    ) {
-      const canonicalSubj = normalizeCanonicalSubjectName(
-        filterSubject,
-        EducationLevelId.PRIMARY
-      );
-      const validPrimaryGrades = PRIMARY_VALID_GRADES_BY_SUBJECT[canonicalSubj];
-      if (validPrimaryGrades && validPrimaryGrades.length > 0) {
-        const intersected = candidateGrades.filter((g) =>
-          validPrimaryGrades.includes(g as GradeNumber)
-        );
-        if (intersected.length > 0) {
-          candidateGrades = intersected;
-        }
-      }
-    }
-
-    return candidateGrades.length > 0 ? candidateGrades : levelGrades;
-  }, [
-    effectiveSchoolGrades,
-    activeFilterLevels,
-    isScopeRestricted,
-    teacherPermissionProfile,
-    userAssignedGrades,
-    filterSubject,
-  ]);
+  const allowedFilterGrades = useMemo<number[]>(
+    () => teacherScope.getAllowedGradesForContext(activeFilterLevels, filterSubject),
+    [teacherScope, activeFilterLevels, filterSubject]
+  );
 
   // Đồng bộ Bộ lọc khối lớp (4. Bộ lọc khối lớp) theo phân quyền
   useEffect(() => {
@@ -445,115 +322,49 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
     }
   }, [allowedFilterGrades, filterGrade]);
 
-  const allowedEditorSubjects = useMemo<string[]>(() => {
-    if (!isScopeRestricted) {
-      return currentRuleSet.subjects;
-    }
-    const targetLvl =
-      formLevel === EducationLevelId.PRIMARY ? 'PRIMARY' : 'LOWER_SECONDARY';
-    if (teacherPermissionProfile && teacherPermissionProfile.subjectAllocations.length > 0) {
-      const matching = teacherPermissionProfile.subjectAllocations
-        .filter((a) => a.educationLevelId === targetLvl)
-        .map((a) => normalizeCanonicalSubjectName(a.subjectName, formLevel));
-      if (matching.length > 0) {
-        return Array.from(new Set(matching));
-      }
-    }
-    if (userAssignedSubjects && userAssignedSubjects.length > 0) {
-      const normalized = userAssignedSubjects
-        .map((s) => normalizeCanonicalSubjectName(s, formLevel))
-        .filter((s) => currentRuleSet.subjects.some((rs) => areSubjectNamesEquivalent(rs, s)));
-      if (normalized.length > 0) {
-        return Array.from(new Set(normalized));
-      }
-    }
-    return currentRuleSet.subjects;
-  }, [
-    isScopeRestricted,
-    teacherPermissionProfile,
-    userAssignedSubjects,
-    formLevel,
-    currentRuleSet.subjects,
-  ]);
+  const allowedEditorSubjects = useMemo<string[]>(
+    () => teacherScope.getAllowedSubjectsForLevels([formLevel]),
+    [teacherScope, formLevel]
+  );
 
-  const allowedEditorGrades = useMemo<GradeNumber[]>(() => {
-    const schoolFilteredRuleGrades = currentRuleSet.grades.filter((g) =>
-      effectiveSchoolGrades.includes(Number(g))
-    );
-    const baseGrades =
-      schoolFilteredRuleGrades.length > 0 ? schoolFilteredRuleGrades : currentRuleSet.grades;
-
-    if (!isScopeRestricted) {
-      return baseGrades;
-    }
-    const targetLvl =
-      formLevel === EducationLevelId.PRIMARY ? 'PRIMARY' : 'LOWER_SECONDARY';
-    if (teacherPermissionProfile && teacherPermissionProfile.subjectAllocations.length > 0) {
-      const matchingAllocs = teacherPermissionProfile.subjectAllocations.filter(
-        (a) =>
-          a.educationLevelId === targetLvl &&
-          areSubjectNamesEquivalent(a.subjectName, formSubject)
-      );
-      if (matchingAllocs.length > 0) {
-        const gList = Array.from(
-          new Set(
-            matchingAllocs.flatMap((a) =>
-              a.grades
-                .map((g) => Number(g) as GradeNumber)
-                .filter((g) => baseGrades.includes(g))
-            )
-          )
-        ).sort((a, b) => a - b);
-        if (gList.length > 0) return gList;
-      }
-      const anyForLevel = teacherPermissionProfile.subjectAllocations
-        .filter((a) => a.educationLevelId === targetLvl)
-        .flatMap((a) =>
-          a.grades
-            .map((g) => Number(g) as GradeNumber)
-            .filter((g) => baseGrades.includes(g))
-        );
-      if (anyForLevel.length > 0) {
-        return Array.from(new Set(anyForLevel)).sort((a, b) => a - b);
-      }
-    }
-    if (userAssignedGrades && userAssignedGrades.length > 0) {
-      const uGrades = userAssignedGrades
-        .map((g) => Number(g) as GradeNumber)
-        .filter((g) => baseGrades.includes(g));
-      if (uGrades.length > 0) {
-        return Array.from(new Set(uGrades)).sort((a, b) => a - b);
-      }
-    }
-    return baseGrades;
-  }, [
-    isScopeRestricted,
-    teacherPermissionProfile,
-    userAssignedGrades,
-    formLevel,
-    formSubject,
-    currentRuleSet.grades,
-    effectiveSchoolGrades,
-  ]);
+  const allowedEditorGrades = useMemo<GradeNumber[]>(
+    () => teacherScope.getAllowedGradesForContext([formLevel], formSubject),
+    [teacherScope, formLevel, formSubject]
+  );
 
   useEffect(() => {
-    if (!allowedEditorLevels.includes(formLevel)) {
-      const nextLvl = allowedEditorLevels[0];
-      const nextRules = getRuleSetForLevel(nextLvl);
-      setFormLevel(nextLvl);
-      setFormGrade(nextRules.grades[0]);
-      setFormSubject(nextRules.subjects[0]);
+    if (allowedEditorLevels.length > 0 && !allowedEditorLevels.includes(formLevel)) {
+      const nextCtx = teacherScope.getDefaultContextForLevel(allowedEditorLevels[0]);
+      const nextRules = getRuleSetForLevel(nextCtx.levelId);
+      setFormLevel(nextCtx.levelId);
+      setFormSubject(nextCtx.subject);
+      setFormGrade(nextCtx.grade);
       setFormCognitive(nextRules.cognitiveLevels[0].code);
+      setIsCustomTopicMode(false);
+      setIsCustomLessonMode(false);
       return;
     }
-    if (!allowedEditorSubjects.includes(formSubject)) {
-      setFormSubject(allowedEditorSubjects[0]);
+    if (
+      allowedEditorSubjects.length > 0 &&
+      !allowedEditorSubjects.some((s) => areSubjectNamesEquivalent(s, formSubject))
+    ) {
+      const nextSubject = allowedEditorSubjects[0];
+      const nextGrades = teacherScope.getAllowedGradesForContext([formLevel], nextSubject);
+      setFormSubject(nextSubject);
+      if (nextGrades.length > 0 && !nextGrades.includes(formGrade)) {
+        setFormGrade(nextGrades[0]);
+      }
+      setIsCustomTopicMode(false);
+      setIsCustomLessonMode(false);
       return;
     }
-    if (!allowedEditorGrades.includes(formGrade)) {
+    if (allowedEditorGrades.length > 0 && !allowedEditorGrades.includes(formGrade)) {
       setFormGrade(allowedEditorGrades[0]);
+      setIsCustomTopicMode(false);
+      setIsCustomLessonMode(false);
     }
   }, [
+    teacherScope,
     allowedEditorLevels,
     allowedEditorSubjects,
     allowedEditorGrades,
@@ -586,18 +397,22 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
   const [isCustomTopicMode, setIsCustomTopicMode] = useState<boolean>(false);
   const [isCustomLessonMode, setIsCustomLessonMode] = useState<boolean>(false);
 
-  // Hợp nhất danh mục chủ đề của trường với danh mục chương trình GDPT 2018 chuẩn (Khối 1–9)
-  // Ưu tiên SEED_CURRICULUM_TOPICS ghi đè các bản ghi cũ trong localStorage để luôn có chapterTitle chuẩn
+  // Hợp nhất danh mục chủ đề của trường với danh mục chương trình GDPT 2018 chuẩn (Khối 1–9),
+  // lọc chặt theo đúng quyền (Cấp học · Môn học · Khối lớp) được phân công để không rò rỉ môn/khối ngoài quyền
   const editorCatalogTopics = useMemo<CurriculumTopic[]>(() => {
     const map = new Map<string, CurriculumTopic>();
     for (const t of topics) {
-      map.set(t.id, t);
+      if (teacherScope.isComboAllowed(t.levelId, t.subject, Number(t.grade))) {
+        map.set(t.id, t);
+      }
     }
     for (const t of SEED_CURRICULUM_TOPICS) {
-      map.set(t.id, t);
+      if (teacherScope.isComboAllowed(t.levelId, t.subject, Number(t.grade))) {
+        map.set(t.id, t);
+      }
     }
     return Array.from(map.values());
-  }, [topics]);
+  }, [topics, teacherScope]);
 
   const getChapterDisplayTopicTitle = (cg: MatrixChapterGroup): string => {
     const code = (cg.chapterCode || '').trim();
@@ -628,29 +443,58 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
   );
 
   const editorTopicOptions = useMemo(() => {
-    const seen = new Set<string>();
-    const list: Array<{
-      value: string;
-      label: string;
-      semester: 'HK1' | 'HK2';
-      chapterGroup: MatrixChapterGroup;
-    }> = [];
+    const byCoreKey = new Map<
+      string,
+      {
+        value: string;
+        label: string;
+        semester: 'HK1' | 'HK2';
+        chapterGroup: MatrixChapterGroup;
+      }
+    >();
     for (const cg of editorChapterGroups) {
       const value = cleanSingleTopicOrChapterTitle(getChapterDisplayTopicTitle(cg));
       if (!value) continue;
-      const norm = value.toLowerCase();
-      if (seen.has(norm)) continue;
-      seen.add(norm);
-      const semLabel = cg.semester === 'HK2' ? 'HKII' : 'HKI';
-      const conciseVal = formatTopicOptionDisplay(value, 52);
-      list.push({
-        value,
-        label: `${conciseVal} (${semLabel} · ${cg.lessons.length} bài)`,
-        semester: cg.semester,
-        chapterGroup: cg,
-      });
+      const coreKey = normalizeTopicCoreKey(value) || value.toLowerCase();
+      const existing = byCoreKey.get(coreKey);
+      if (!existing) {
+        const semLabel = cg.semester === 'HK2' ? 'HKII' : 'HKI';
+        const conciseVal = formatTopicOptionDisplay(value, 52);
+        byCoreKey.set(coreKey, {
+          value,
+          label: `${conciseVal} (${semLabel} · ${cg.lessons.length} bài)`,
+          semester: cg.semester,
+          chapterGroup: {
+            ...cg,
+            lessons: [...cg.lessons],
+          },
+        });
+      } else {
+        // Gộp các bài học của cùng chủ đề kéo dài qua 2 học kì để không hiện trùng tên chủ đề
+        const existingLessonKeys = new Set(
+          existing.chapterGroup.lessons.map((l) =>
+            l.lessonName.trim().toLowerCase()
+          )
+        );
+        for (const ls of cg.lessons) {
+          const lk = ls.lessonName.trim().toLowerCase();
+          if (!existingLessonKeys.has(lk)) {
+            existing.chapterGroup.lessons.push(ls);
+            existing.chapterGroup.totalPeriods += ls.periodsCount;
+            existingLessonKeys.add(lk);
+          }
+        }
+        const conciseVal = formatTopicOptionDisplay(existing.value, 52);
+        const semBadge =
+          existing.semester !== cg.semester
+            ? 'HKI–HKII'
+            : existing.semester === 'HK2'
+            ? 'HKII'
+            : 'HKI';
+        existing.label = `${conciseVal} (${semBadge} · ${existing.chapterGroup.lessons.length} bài)`;
+      }
     }
-    return list;
+    return Array.from(byCoreKey.values());
   }, [editorChapterGroups]);
 
   const activeEditorChapterOption = useMemo(() => {
@@ -947,73 +791,116 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
   const [importParseErrors, setImportParseErrors] = useState<string[]>([]);
 
   // --- STATE TRÍCH XUẤT WORD / PDF ---
-  const [docLevel, setDocLevel] = useState<EducationLevelId>(EducationLevelId.LOWER_SECONDARY);
-  const [docGrade, setDocGrade] = useState<GradeNumber>(8);
-  const [docSubject, setDocSubject] = useState<string>('Toán');
+  const defaultDocCtx = teacherScope.getDefaultContextForLevel(allowedEditorLevels[0]);
+  const [docLevel, setDocLevel] = useState<EducationLevelId>(defaultDocCtx.levelId);
+  const [docGrade, setDocGrade] = useState<GradeNumber>(defaultDocCtx.grade);
+  const [docSubject, setDocSubject] = useState<string>(defaultDocCtx.subject);
   const [docTopic, setDocTopic] = useState<string>('Tổng hợp kiến thức Giữa kỳ I');
   const [docRawText, setDocRawText] = useState<string>(SAMPLE_WORD_PDF_EXTRACT_TEXT);
   const [extractedCandidates, setExtractedCandidates] = useState<ImportItemDraft[]>([]);
 
+  const allowedDocSubjects = useMemo<string[]>(
+    () => teacherScope.getAllowedSubjectsForLevels([docLevel]),
+    [teacherScope, docLevel]
+  );
+
+  const allowedDocGrades = useMemo<GradeNumber[]>(
+    () => teacherScope.getAllowedGradesForContext([docLevel], docSubject),
+    [teacherScope, docLevel, docSubject]
+  );
+
+  useEffect(() => {
+    if (allowedEditorLevels.length > 0 && !allowedEditorLevels.includes(docLevel)) {
+      const next = teacherScope.getDefaultContextForLevel(allowedEditorLevels[0]);
+      setDocLevel(next.levelId);
+      setDocSubject(next.subject);
+      setDocGrade(next.grade);
+      return;
+    }
+    if (
+      allowedDocSubjects.length > 0 &&
+      !allowedDocSubjects.some((s) => areSubjectNamesEquivalent(s, docSubject))
+    ) {
+      const nextSubj = allowedDocSubjects[0];
+      const nextGrades = teacherScope.getAllowedGradesForContext([docLevel], nextSubj);
+      setDocSubject(nextSubj);
+      if (nextGrades.length > 0 && !nextGrades.includes(docGrade)) {
+        setDocGrade(nextGrades[0]);
+      }
+      return;
+    }
+    if (allowedDocGrades.length > 0 && !allowedDocGrades.includes(docGrade)) {
+      setDocGrade(allowedDocGrades[0]);
+    }
+  }, [
+    teacherScope,
+    allowedEditorLevels,
+    allowedDocSubjects,
+    allowedDocGrades,
+    docLevel,
+    docSubject,
+    docGrade,
+  ]);
+
   // --- STATE TẠO NHÓM CÂU HỎI MỚI ---
   const [newGroupName, setNewGroupName] = useState('');
   const [newGroupDesc, setNewGroupDesc] = useState('');
-  const [newGroupSubject, setNewGroupSubject] = useState('Toán');
+  const [newGroupSubject, setNewGroupSubject] = useState(
+    teacherScope.allAllowedSubjects[0] || 'Toán'
+  );
+
+  useEffect(() => {
+    if (
+      teacherScope.allAllowedSubjects.length > 0 &&
+      !teacherScope.allAllowedSubjects.some((s) =>
+        areSubjectNamesEquivalent(s, newGroupSubject)
+      )
+    ) {
+      setNewGroupSubject(teacherScope.allAllowedSubjects[0]);
+    }
+  }, [teacherScope.allAllowedSubjects, newGroupSubject]);
+
+  // Danh sách Nhóm câu hỏi được phép hiển thị theo phân quyền (không hiện nhóm môn ngoài quyền)
+  const visibleGroups = useMemo<QuestionGroup[]>(() => {
+    if (!isScopeRestricted) {
+      return groups.filter((g) => {
+        if (g.levelId === 'ALL') return true;
+        return allowedEditorLevels.includes(g.levelId);
+      });
+    }
+    return groups.filter((g) => {
+      const levelOk =
+        g.levelId === 'ALL' || allowedEditorLevels.includes(g.levelId);
+      if (!levelOk) return false;
+      const targetLvls = g.levelId === 'ALL' ? allowedEditorLevels : [g.levelId];
+      return teacherScope.isSubjectAllowed(g.subject, targetLvls);
+    });
+  }, [groups, isScopeRestricted, allowedEditorLevels, teacherScope]);
+
+  useEffect(() => {
+    if (filterGroup !== 'ALL' && !visibleGroups.some((g) => g.id === filterGroup)) {
+      setFilterGroup('ALL');
+    }
+    if (
+      targetGroupIdForBulk &&
+      !visibleGroups.some((g) => g.id === targetGroupIdForBulk)
+    ) {
+      setTargetGroupIdForBulk(visibleGroups[0]?.id || '');
+    }
+    if (formGroupId && !visibleGroups.some((g) => g.id === formGroupId)) {
+      setFormGroupId('');
+    }
+  }, [visibleGroups, filterGroup, targetGroupIdForBulk, formGroupId]);
 
   // Tập hợp môn học được phép hiển thị tại 3. Bộ lọc môn học theo đúng phân quyền & cấp học đang chọn
-  const allSubjects = useMemo<string[]>(() => {
-    const set = new Set<string>();
-    if (isScopeRestricted) {
-      const targetLvlStrings = activeFilterLevels.map((l) =>
-        l === EducationLevelId.PRIMARY ? 'PRIMARY' : 'LOWER_SECONDARY'
-      );
-      if (teacherPermissionProfile && teacherPermissionProfile.subjectAllocations.length > 0) {
-        for (const alloc of teacherPermissionProfile.subjectAllocations) {
-          if (!targetLvlStrings.includes(alloc.educationLevelId)) continue;
-          const levelEnum =
-            alloc.educationLevelId === 'PRIMARY'
-              ? EducationLevelId.PRIMARY
-              : EducationLevelId.LOWER_SECONDARY;
-          const canonical = normalizeCanonicalSubjectName(alloc.subjectName, levelEnum);
-          if (canonical) set.add(canonical);
-        }
-      } else if (userAssignedSubjects && userAssignedSubjects.length > 0) {
-        for (const rawSubj of userAssignedSubjects) {
-          for (const lvl of activeFilterLevels) {
-            const canonical = normalizeCanonicalSubjectName(rawSubj, lvl);
-            const lvlRuleSubjects = getRuleSetForLevel(lvl).subjects;
-            if (lvlRuleSubjects.some((rs) => areSubjectNamesEquivalent(rs, canonical))) {
-              set.add(canonical);
-            }
-          }
-        }
-      }
-      if (set.size > 0) {
-        return Array.from(set).sort((a, b) =>
-          a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' })
-        );
-      }
-    }
-
-    for (const lvl of activeFilterLevels) {
-      for (const s of getRuleSetForLevel(lvl).subjects) {
-        set.add(s);
-      }
-    }
-    for (const q of questions) {
-      if (activeFilterLevels.includes(q.levelId)) {
-        set.add(normalizeCanonicalSubjectName(q.subject, q.levelId));
-      }
-    }
-    return Array.from(set).sort((a, b) =>
-      a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' })
-    );
-  }, [
-    isScopeRestricted,
-    activeFilterLevels,
-    teacherPermissionProfile,
-    userAssignedSubjects,
-    questions,
-  ]);
+  const allSubjects = useMemo<string[]>(
+    () =>
+      teacherScope.getAllowedSubjectsForLevels(
+        activeFilterLevels,
+        questions.map((q) => ({ levelId: q.levelId, subject: q.subject }))
+      ),
+    [teacherScope, activeFilterLevels, questions]
+  );
 
   // Đồng bộ Bộ lọc môn học (3. Bộ lọc môn học) theo phân quyền
   useEffect(() => {
@@ -1029,9 +916,10 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
     }
   }, [allSubjects, filterSubject]);
 
-  const allTopics = useMemo(() => {
-    const set = new Set<string>();
+  const allTopics = useMemo<TopicFilterOption[]>(() => {
+    const rawTitles: string[] = [];
     questions.forEach((q) => {
+      if (!teacherScope.isComboAllowed(q.levelId, q.subject, Number(q.grade))) return;
       if (!activeFilterLevels.includes(q.levelId)) return;
       if (!allowedFilterGrades.includes(Number(q.grade))) return;
       if (filterGrade !== 'ALL' && q.grade !== filterGrade) return;
@@ -1039,11 +927,12 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
       if (filterSubject !== 'ALL' && !areSubjectNamesEquivalent(q.subject, filterSubject)) return;
       if (q.topicTitle && q.topicTitle.trim()) {
         extractCleanTopicTitles(q.topicTitle).forEach((p) => {
-          if (p) set.add(p);
+          if (p) rawTitles.push(p);
         });
       }
     });
     editorCatalogTopics.forEach((t) => {
+      if (!teacherScope.isComboAllowed(t.levelId, t.subject, Number(t.grade))) return;
       if (!activeFilterLevels.includes(t.levelId)) return;
       if (!allowedFilterGrades.includes(Number(t.grade))) return;
       if (filterGrade !== 'ALL' && t.grade !== filterGrade) return;
@@ -1052,16 +941,15 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
       const chap = (t.chapterTitle || t.topicTitle || '').trim();
       if (chap) {
         extractCleanTopicTitles(chap).forEach((p) => {
-          if (p) set.add(p);
+          if (p) rawTitles.push(p);
         });
       }
     });
-    return Array.from(set).sort((a, b) =>
-      a.localeCompare(b, 'vi', { numeric: true, sensitivity: 'base' })
-    );
+    return buildDeduplicatedTopicOptions(rawTitles, 62);
   }, [
     questions,
     editorCatalogTopics,
+    teacherScope,
     activeFilterLevels,
     allowedFilterGrades,
     allSubjects,
@@ -1069,21 +957,33 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
     filterSubject,
   ]);
 
+  const activeFilterTopicOption = useMemo(
+    () =>
+      filterTopic === 'ALL'
+        ? null
+        : allTopics.find((t) => t.key === filterTopic) || null,
+    [allTopics, filterTopic]
+  );
+
   useEffect(() => {
-    if (filterTopic !== 'ALL' && !allTopics.includes(filterTopic)) {
+    if (filterTopic !== 'ALL' && !allTopics.some((t) => t.key === filterTopic)) {
       setFilterTopic('ALL');
     }
   }, [allTopics, filterTopic]);
 
   const allTags = useMemo(() => {
     const set = new Set<string>();
-    questions.forEach((q) => q.tags?.forEach((t) => set.add(t)));
+    questions.forEach((q) => {
+      if (!teacherScope.isComboAllowed(q.levelId, q.subject, Number(q.grade))) return;
+      q.tags?.forEach((t) => set.add(t));
+    });
     return Array.from(set).sort();
-  }, [questions]);
+  }, [questions, teacherScope]);
 
-  // Áp dụng bộ lọc đa điều kiện (kết hợp khóa phạm vi theo phân quyền Cấp học - Môn học - Khối lớp)
+  // Áp dụng bộ lọc đa điều kiện (kết hợp khóa phạm vi chính xác theo từng bộ Cấp học - Môn học - Khối lớp được cấp)
   const filteredQuestions = useMemo(() => {
     return filterByDataSource(questions, sourceFilter).filter((q) => {
+      if (!teacherScope.isComboAllowed(q.levelId, q.subject, Number(q.grade))) return false;
       if (!activeFilterLevels.includes(q.levelId)) return false;
       if (filterLevel !== 'ALL' && q.levelId !== filterLevel) return false;
       if (!allowedFilterGrades.includes(Number(q.grade))) return false;
@@ -1092,18 +992,10 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
       if (filterSubject !== 'ALL' && !areSubjectNamesEquivalent(q.subject, filterSubject)) {
         return false;
       }
-      if (filterTopic !== 'ALL') {
-        const qTopicRaw = (q.topicTitle || '').trim();
-        const qTopicCleaned = cleanSingleTopicOrChapterTitle(qTopicRaw);
-        const qTopicParts = extractCleanTopicTitles(qTopicRaw);
-        const fLower = filterTopic.toLowerCase();
-        const isTopicMatch =
-          qTopicRaw.toLowerCase() === fLower ||
-          qTopicCleaned.toLowerCase() === fLower ||
-          qTopicParts.some((p) => p.toLowerCase() === fLower) ||
-          qTopicRaw.toLowerCase().includes(fLower) ||
-          (qTopicCleaned.length >= 6 && fLower.includes(qTopicCleaned.toLowerCase()));
-        if (!isTopicMatch) return false;
+      if (filterTopic !== 'ALL' && activeFilterTopicOption) {
+        if (!doesQuestionTopicMatchOption(q.topicTitle || '', activeFilterTopicOption)) {
+          return false;
+        }
       }
       if (filterFormat !== 'ALL' && q.format !== filterFormat) return false;
       if (filterCognitive !== 'ALL' && q.cognitiveLevel !== filterCognitive) return false;
@@ -1138,6 +1030,7 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
   }, [
     questions,
     sourceFilter,
+    teacherScope,
     activeFilterLevels,
     allowedFilterGrades,
     allSubjects,
@@ -1145,6 +1038,7 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
     filterGrade,
     filterSubject,
     filterTopic,
+    activeFilterTopicOption,
     filterFormat,
     filterCognitive,
     filterStatus,
@@ -1180,19 +1074,20 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
   }, [filteredQuestions, safeCurrentPage, pageSize]);
 
   const resetEditorToBlank = (targetLevel: EducationLevelId = formLevel) => {
-    const rules = getRuleSetForLevel(targetLevel);
+    const defaultCtx = teacherScope.getDefaultContextForLevel(targetLevel);
+    const rules = getRuleSetForLevel(defaultCtx.levelId);
     setEditingQuestionId(null);
     setEditingBaseVersion(1);
-    setFormLevel(targetLevel);
-    setFormGrade(rules.grades[0]);
-    setFormSubject(rules.subjects[0]);
+    setFormLevel(defaultCtx.levelId);
+    setFormGrade(defaultCtx.grade);
+    setFormSubject(defaultCtx.subject);
     setFormCognitive(rules.cognitiveLevels[0].code);
     setFormFormat(QuestionFormatCode.MCQ_SINGLE);
     setFormPoints(0.5);
     setFormTopic('');
     setFormLesson('');
     setFormKnowledgeUnit('');
-    setFormOutcomeCode(`YCCĐ-K${rules.grades[0]}-1.1`);
+    setFormOutcomeCode(`YCCĐ-K${defaultCtx.grade}-1.1`);
     setFormOutcomeText('');
     setFormStem('');
     setFormSharedPassage('');
@@ -1285,6 +1180,15 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
       stayInEditor?: boolean;
     }
   ) => {
+    if (!teacherScope.isComboAllowed(formLevel, formSubject, Number(formGrade))) {
+      onNotify(
+        'error',
+        'Vượt phạm vi phân công giảng dạy',
+        `Tài khoản hiện tại không được phân quyền biên soạn câu hỏi cho môn ${formSubject} Khối lớp ${formGrade}.`
+      );
+      return;
+    }
+
     const finalStatus = targetStatus || formStatus;
     const syncedAnswer = computeSynchronizedCorrectAnswer();
 
@@ -2067,15 +1971,38 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
   };
 
   // --- XỬ LÝ NHẬP HÀNG LOẠT EXCEL / CSV / JSON ---
+  const filterParsedItemsByTeacherScope = (items: ImportItemDraft[], baseErrors: string[]) => {
+    if (!isScopeRestricted) return { allowedItems: items, mergedErrors: baseErrors };
+    const allowedItems: ImportItemDraft[] = [];
+    const scopeErrors: string[] = [...baseErrors];
+    items.forEach((item, idx) => {
+      if (teacherScope.isComboAllowed(item.levelId, item.subject, Number(item.grade))) {
+        allowedItems.push(item);
+      } else {
+        scopeErrors.push(
+          `Dòng #${idx + 1} (${item.subject} · Lớp ${item.grade}) nằm ngoài phạm vi môn học/khối lớp được phân công nên đã bị bỏ qua.`
+        );
+      }
+    });
+    return { allowedItems, mergedErrors: scopeErrors };
+  };
+
   const handlePreviewStructuredImport = () => {
     const { items, errors } = parseStructuredImportData(importRawText, importMode);
-    setParsedImportItems(items);
-    setImportParseErrors(errors);
-    if (items.length > 0) {
+    const { allowedItems, mergedErrors } = filterParsedItemsByTeacherScope(items, errors);
+    setParsedImportItems(allowedItems);
+    setImportParseErrors(mergedErrors);
+    if (allowedItems.length > 0) {
       onNotify(
         'info',
-        `Đã phân tích ${items.length} câu hỏi`,
+        `Đã phân tích ${allowedItems.length} câu hỏi hợp lệ`,
         'Vui lòng kiểm tra danh sách xem trước bên dưới trước khi xác nhận lưu vào Ngân hàng.'
+      );
+    } else if (items.length > 0) {
+      onNotify(
+        'warning',
+        'Không có câu hỏi nào thuộc phạm vi phân công',
+        'Toàn bộ bản ghi trong dữ liệu nhập nằm ngoài môn học/khối lớp được cấp quyền.'
       );
     }
   };
@@ -2091,12 +2018,13 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
       setImportMode(nextMode);
       setImportRawText(content);
       const { items, errors } = parseStructuredImportData(content, nextMode);
-      setParsedImportItems(items);
-      setImportParseErrors(errors);
+      const { allowedItems, mergedErrors } = filterParsedItemsByTeacherScope(items, errors);
+      setParsedImportItems(allowedItems);
+      setImportParseErrors(mergedErrors);
       onNotify(
-        'success',
+        allowedItems.length > 0 ? 'success' : 'warning',
         `Đã đọc tệp ${file.name}`,
-        `Nhận diện ${items.length} bản ghi câu hỏi từ tệp tải lên.`
+        `Nhận diện ${allowedItems.length}/${items.length} bản ghi câu hỏi thuộc phạm vi môn/khối được phân công.`
       );
     };
     reader.readAsText(file, 'utf-8');
@@ -2105,7 +2033,18 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
 
   const handleConfirmStructuredImport = () => {
     if (parsedImportItems.length === 0) return;
-    const created = onBulkAddQuestions(parsedImportItems);
+    const scopedItems = parsedImportItems.filter((item) =>
+      teacherScope.isComboAllowed(item.levelId, item.subject, Number(item.grade))
+    );
+    if (scopedItems.length === 0) {
+      onNotify(
+        'error',
+        'Không thể nhập câu hỏi ngoài phạm vi quyền',
+        'Tất cả câu hỏi trong danh sách đều nằm ngoài môn học/khối lớp được phân công.'
+      );
+      return;
+    }
+    const created = onBulkAddQuestions(scopedItems);
     setParsedImportItems([]);
     onNotify(
       'success',
@@ -2117,6 +2056,14 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
 
   // --- XỬ LÝ TRÍCH XUẤT WORD / PDF ---
   const handleRunDocExtraction = () => {
+    if (!teacherScope.isComboAllowed(docLevel, docSubject, Number(docGrade))) {
+      onNotify(
+        'error',
+        'Vượt phạm vi phân công giảng dạy',
+        `Tài khoản hiện tại không được phân quyền trích xuất câu hỏi cho môn ${docSubject} Lớp ${docGrade}.`
+      );
+      return;
+    }
     const extracted = extractQuestionsFromDocumentText(docRawText, {
       levelId: docLevel,
       grade: docGrade,
@@ -2142,7 +2089,18 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
 
   const handleConfirmDocExtraction = () => {
     if (extractedCandidates.length === 0) return;
-    const created = onBulkAddQuestions(extractedCandidates);
+    const scopedCandidates = extractedCandidates.filter((item) =>
+      teacherScope.isComboAllowed(item.levelId, item.subject, Number(item.grade))
+    );
+    if (scopedCandidates.length === 0) {
+      onNotify(
+        'error',
+        'Vượt phạm vi phân công giảng dạy',
+        'Không có câu hỏi nào thuộc môn học/khối lớp được cấp quyền.'
+      );
+      return;
+    }
+    const created = onBulkAddQuestions(scopedCandidates);
     setExtractedCandidates([]);
     onNotify(
       'success',
@@ -2690,14 +2648,14 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
                   title={
                     filterTopic === 'ALL'
                       ? `Tất cả chủ đề (${allTopics.length})`
-                      : filterTopic
+                      : activeFilterTopicOption?.label || filterTopic
                   }
                   className="w-full max-w-full truncate rounded-lg border border-slate-300 px-2.5 py-2 text-xs bg-white"
                 >
                   <option value="ALL">Tất cả chủ đề ({allTopics.length})</option>
                   {allTopics.map((topic) => (
-                    <option key={topic} value={topic} title={topic}>
-                      {formatTopicOptionDisplay(topic, 55)}
+                    <option key={topic.key} value={topic.key} title={topic.label}>
+                      {topic.displayLabel}
                     </option>
                   ))}
                 </select>
@@ -2784,7 +2742,7 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
                   className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
                 >
                   <option value="ALL">Tất cả nhóm</option>
-                  {groups.map((g) => (
+                  {visibleGroups.map((g) => (
                     <option key={g.id} value={g.id}>
                       {g.name}
                     </option>
@@ -2928,7 +2886,7 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
                   className="rounded-lg bg-blue-950 border border-blue-700 px-3 py-1.5 text-xs text-white"
                 >
                   <option value="">-- Chọn nhóm câu hỏi --</option>
-                  {groups.map((g) => (
+                  {visibleGroups.map((g) => (
                     <option key={g.id} value={g.id}>
                       {g.code} · {g.name}
                     </option>
@@ -4426,10 +4384,11 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
                         value={formLevel}
                         onChange={(e) => {
                           const lvl = e.target.value as EducationLevelId;
-                          setFormLevel(lvl);
-                          const r = getRuleSetForLevel(lvl);
-                          setFormGrade(r.grades[0]);
-                          setFormSubject(r.subjects[0]);
+                          const nextCtx = teacherScope.getDefaultContextForLevel(lvl);
+                          const r = getRuleSetForLevel(nextCtx.levelId);
+                          setFormLevel(nextCtx.levelId);
+                          setFormGrade(nextCtx.grade);
+                          setFormSubject(nextCtx.subject);
                           setFormCognitive(r.cognitiveLevels[0].code);
                           setIsCustomTopicMode(false);
                           setIsCustomLessonMode(false);
@@ -4475,7 +4434,15 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
                       <select
                         value={formSubject}
                         onChange={(e) => {
-                          setFormSubject(e.target.value);
+                          const nextSubj = e.target.value;
+                          setFormSubject(nextSubj);
+                          const nextGrades = teacherScope.getAllowedGradesForContext(
+                            [formLevel],
+                            nextSubj
+                          );
+                          if (nextGrades.length > 0 && !nextGrades.includes(formGrade)) {
+                            setFormGrade(nextGrades[0]);
+                          }
                           setIsCustomTopicMode(false);
                           setIsCustomLessonMode(false);
                           markFormDirty();
@@ -4677,7 +4644,7 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
                         className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs bg-white"
                       >
                         <option value="">-- Không thuộc nhóm --</option>
-                        {groups.map((g) => (
+                        {visibleGroups.map((g) => (
                           <option key={g.id} value={g.id}>
                             {g.code} · {g.name}
                           </option>
@@ -5153,6 +5120,11 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
             topics={topics}
             existingQuestions={questions}
             globalLevelFilter={globalLevelFilter}
+            teacherPermissionProfile={teacherPermissionProfile}
+            enforceTeacherScope={enforceTeacherScope}
+            schoolAllowedGrades={effectiveSchoolGrades}
+            userAssignedSubjects={userAssignedSubjects}
+            userAssignedGrades={userAssignedGrades}
             onBulkAddQuestions={onBulkAddQuestions}
             onAddGroup={onAddGroup}
             onAssignToGroup={onAssignToGroup}
@@ -5176,15 +5148,19 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
                 value={docLevel}
                 onChange={(e) => {
                   const lvl = e.target.value as EducationLevelId;
-                  setDocLevel(lvl);
-                  const r = getRuleSetForLevel(lvl);
-                  setDocGrade(r.grades[0]);
-                  setDocSubject(r.subjects[0]);
+                  const nextCtx = teacherScope.getDefaultContextForLevel(lvl);
+                  setDocLevel(nextCtx.levelId);
+                  setDocGrade(nextCtx.grade);
+                  setDocSubject(nextCtx.subject);
                 }}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
               >
-                <option value={EducationLevelId.PRIMARY}>Tiểu học (Lớp 1–5)</option>
-                <option value={EducationLevelId.LOWER_SECONDARY}>THCS (Lớp 6–9)</option>
+                {allowedEditorLevels.includes(EducationLevelId.PRIMARY) && (
+                  <option value={EducationLevelId.PRIMARY}>Tiểu học (Lớp 1–5)</option>
+                )}
+                {allowedEditorLevels.includes(EducationLevelId.LOWER_SECONDARY) && (
+                  <option value={EducationLevelId.LOWER_SECONDARY}>THCS (Lớp 6–9)</option>
+                )}
               </select>
             </div>
             <div>
@@ -5194,7 +5170,7 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
                 onChange={(e) => setDocGrade(Number(e.target.value) as GradeNumber)}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
               >
-                {getRuleSetForLevel(docLevel).grades.map((g) => (
+                {allowedDocGrades.map((g) => (
                   <option key={g} value={g}>
                     Lớp {g}
                   </option>
@@ -5205,10 +5181,17 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
               <label className="block text-xs font-semibold text-slate-700 mb-1">Môn học</label>
               <select
                 value={docSubject}
-                onChange={(e) => setDocSubject(e.target.value)}
+                onChange={(e) => {
+                  const nextSubj = e.target.value;
+                  setDocSubject(nextSubj);
+                  const nextGrades = teacherScope.getAllowedGradesForContext([docLevel], nextSubj);
+                  if (nextGrades.length > 0 && !nextGrades.includes(docGrade)) {
+                    setDocGrade(nextGrades[0]);
+                  }
+                }}
                 className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
               >
-                {getRuleSetForLevel(docLevel).subjects.map((s) => (
+                {allowedDocSubjects.map((s) => (
                   <option key={s} value={s}>
                     {s}
                   </option>
@@ -5670,12 +5653,17 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">Môn học</label>
-              <input
-                type="text"
+              <select
                 value={newGroupSubject}
                 onChange={(e) => setNewGroupSubject(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-              />
+                className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs bg-white"
+              >
+                {teacherScope.allAllowedSubjects.map((subj) => (
+                  <option key={subj} value={subj}>
+                    {subj}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div>
@@ -5701,8 +5689,12 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
                 const created = onAddGroup({
                   name: newGroupName.trim(),
                   description: newGroupDesc.trim() || 'Nhóm câu hỏi chuyên đề',
-                  levelId: 'ALL',
-                  subject: newGroupSubject.trim() || 'Toán',
+                  levelId:
+                    allowedEditorLevels.length === 1 ? allowedEditorLevels[0] : 'ALL',
+                  subject:
+                    newGroupSubject.trim() ||
+                    teacherScope.allAllowedSubjects[0] ||
+                    'Toán',
                   questionIds: selectedQuestionIds,
                 });
                 setNewGroupName('');
@@ -5720,7 +5712,7 @@ export const QuestionBankWorkspace: React.FC<QuestionBankWorkspaceProps> = ({
           </div>
 
           <div className="lg:col-span-7 space-y-4">
-            {groups.map((grp) => {
+            {visibleGroups.map((grp) => {
               const memberQuestions = questions.filter(
                 (q) => q.groupId === grp.id || grp.questionIds.includes(q.id)
               );

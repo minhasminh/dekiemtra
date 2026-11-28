@@ -76,6 +76,7 @@ import {
 } from '../services/business/matrixCalculationService';
 import { dataRepository, UpdateMatrixOutcome } from '../services/storage/repository';
 import {
+  buildSingleOutcomeSpecificationRows,
   cleanLearningOutcomeText,
   getSelectableLessonsForMatrix,
   groupLessonsByChapter,
@@ -506,9 +507,17 @@ export const MatrixAndSpecificationWorkspace: React.FC<
           const freshOutcomes =
             fresh.outcomesList && fresh.outcomesList.length > 0
               ? fresh.outcomesList
-              : splitLessonOutcomes(fresh.learningOutcomeText, fresh.lessonName);
+              : splitLessonOutcomes(
+                  fresh.learningOutcomeText,
+                  fresh.lessonName,
+                  matrix.subject
+                );
           const oldTexts = grp.items.map((it) =>
-            cleanLearningOutcomeText(it.learningOutcomeText, it.lessonName)
+            cleanLearningOutcomeText(
+              it.learningOutcomeText,
+              it.lessonName,
+              matrix.subject
+            )
           );
           const isIdentical =
             oldTexts.length === freshOutcomes.length &&
@@ -520,7 +529,11 @@ export const MatrixAndSpecificationWorkspace: React.FC<
           }
 
           changedAny = true;
-          const freshRows = buildOutcomeRowsFromLesson(fresh, grp.selected);
+          const freshRows = buildOutcomeRowsFromLesson(
+            fresh,
+            grp.selected,
+            matrix.subject
+          );
           // Cộng dồn cells hiện có của bài học này rồi phân bổ lại vào các dòng YCCĐ chuẩn của đúng bài đó
           const mergedLessonCells = createEmptyCellsForRow().map((emptyC) => {
             let q = 0;
@@ -558,7 +571,11 @@ export const MatrixAndSpecificationWorkspace: React.FC<
           new Set(
             fallbackRebuilt
               .map((li) =>
-                cleanLearningOutcomeText(li.learningOutcomeText, li.lessonName)
+                cleanLearningOutcomeText(
+                  li.learningOutcomeText,
+                  li.lessonName,
+                  matrix.subject
+                )
               )
               .filter(Boolean)
           )
@@ -679,12 +696,14 @@ export const MatrixAndSpecificationWorkspace: React.FC<
   // Chuyển đổi 1 bài học (SelectableMatrixLesson) thành N dòng Yêu cầu cần đạt (nếu bài có nhiều YCCĐ thì mỗi YCCĐ nằm trên 1 dòng riêng)
   const buildOutcomeRowsFromLesson = (
     ls: SelectableMatrixLesson,
-    isSelected: boolean
+    isSelected: boolean,
+    subjectOverride?: string
   ): MatrixRowLessonItem[] => {
+    const activeSubj = subjectOverride || subject;
     const outcomes =
       ls.outcomesList && ls.outcomesList.length > 0
         ? ls.outcomesList
-        : splitLessonOutcomes(ls.learningOutcomeText, ls.lessonName);
+        : splitLessonOutcomes(ls.learningOutcomeText, ls.lessonName, activeSubj);
     const totalOut = Math.max(1, outcomes.length);
 
     return outcomes.map((outText, oIdx) => ({
@@ -703,41 +722,53 @@ export const MatrixAndSpecificationWorkspace: React.FC<
     }));
   };
 
-  // Chuẩn hóa danh sách lessonItems: Lược bỏ ký hiệu NLS/AI và tách bài có nhiều YCCĐ thành từng dòng YCCĐ độc lập
+  // Chuẩn hóa danh sách lessonItems: Lược bỏ ghi chú tích hợp/NLS/AI, tách bài có nhiều YCCĐ thành từng dòng YCCĐ độc lập và gom liền kề theo đúng tên bài
   const normalizeAndSplitLessonItems = (
-    items: MatrixRowLessonItem[]
+    items: MatrixRowLessonItem[],
+    subjectOverride?: string
   ): MatrixRowLessonItem[] => {
     if (!items || items.length === 0) return [];
+    const activeSubj = subjectOverride || subject;
 
     // Đếm số lượng dòng hiện có theo từng bài học
     const countByLessonKey = new Map<string, number>();
     for (const item of items) {
-      const lKey = (item.lessonId || item.lessonName || item.id)
-        .trim()
-        .toLowerCase();
+      const lKey = getUniqueLessonKey(item);
       countByLessonKey.set(lKey, (countByLessonKey.get(lKey) || 0) + 1);
     }
 
     const expanded: MatrixRowLessonItem[] = [];
 
     for (const item of items) {
-      const lKey = (item.lessonId || item.lessonName || item.id)
-        .trim()
-        .toLowerCase();
+      const lKey = getUniqueLessonKey(item);
       const existingCountForLesson = countByLessonKey.get(lKey) || 1;
       const baseLessonId =
-        item.lessonId || item.id.replace(/__yccd-\d+$/, '');
+        item.lessonId || item.id.replace(/__yccd-[^_]+$/, '');
       const baseCode = (item.learningOutcomeCode || '').replace(/\.\d+$/, '');
 
-      // Nếu bài học hiện mới có 1 dòng và có nhiều Yêu cầu cần đạt -> tách thành nhiều dòng (mỗi YCCĐ 1 dòng)
-      if (existingCountForLesson === 1 && !item.outcomeIndex) {
-        const outs = splitLessonOutcomes(
-          item.learningOutcomeText,
-          item.lessonName
-        );
-        if (outs.length > 1) {
-          const subItems: MatrixRowLessonItem[] = outs.map((outText, oIdx) => ({
-            id: `${baseLessonId}__yccd-${oIdx + 1}`,
+      const cleanedText = cleanLearningOutcomeText(
+        item.learningOutcomeText,
+        item.lessonName,
+        activeSubj
+      );
+
+      // Tách thành từng dòng 1 YCCĐ nếu: (a) bài hiện mới có 1 dòng nhưng gồm nhiều YCCĐ, hoặc (b) ô YCCĐ có nhiều dòng xuống hàng (\n) thực sự
+      const explicitMultiLines = cleanedText
+        .split(/\r?\n+/)
+        .map((s) => s.replace(/^[-•+*]+\s*/, '').trim())
+        .filter((s) => s.length >= 6);
+
+      const candidateOutcomes =
+        explicitMultiLines.length > 1
+          ? explicitMultiLines
+          : existingCountForLesson === 1 && !item.outcomeIndex
+          ? splitLessonOutcomes(cleanedText, item.lessonName, activeSubj)
+          : [cleanedText];
+
+      if (candidateOutcomes.length > 1) {
+        const subItems: MatrixRowLessonItem[] = candidateOutcomes.map(
+          (outText, oIdx) => ({
+            id: `${baseLessonId}__yccd-${oIdx + 1}-${expanded.length}`,
             lessonId: baseLessonId,
             lessonName: item.lessonName,
             periodsCount: item.periodsCount,
@@ -746,48 +777,51 @@ export const MatrixAndSpecificationWorkspace: React.FC<
               : `YCCĐ.${oIdx + 1}`,
             learningOutcomeText: outText,
             outcomeIndex: oIdx + 1,
-            totalOutcomesInLesson: outs.length,
+            totalOutcomesInLesson: candidateOutcomes.length,
             selected: item.selected,
-          }));
-          const distributedSub =
-            item.cells && item.cells.length > 0
-              ? distributeRowCellsAcrossLessonItems(item.cells, subItems)
-              : subItems;
-          expanded.push(...distributedSub);
-          continue;
-        }
+          })
+        );
+        const distributedSub =
+          item.cells && item.cells.length > 0
+            ? distributeRowCellsAcrossLessonItems(item.cells, subItems)
+            : subItems;
+        expanded.push(...distributedSub);
+        continue;
       }
 
-      const cleanedText = cleanLearningOutcomeText(
-        item.learningOutcomeText,
-        item.lessonName
-      );
       expanded.push({
         ...item,
         lessonId: baseLessonId,
-        learningOutcomeText: cleanedText,
+        learningOutcomeText: candidateOutcomes[0] || cleanedText,
       });
     }
 
-    // Cập nhật lại outcomeIndex và totalOutcomesInLesson chuẩn xác cho từng bài học
+    // Gom liền kề tất cả các dòng YCCĐ thuộc cùng một tên bài học (giữ nguyên thứ tự bài học đầu tiên xuất hiện)
+    const lessonOrder: string[] = [];
     const finalGroupMap = new Map<string, MatrixRowLessonItem[]>();
     for (const it of expanded) {
-      const lKey = (it.lessonId || it.lessonName || it.id).trim().toLowerCase();
-      const list = finalGroupMap.get(lKey) || [];
-      list.push(it);
-      finalGroupMap.set(lKey, list);
+      const lKey = getUniqueLessonKey(it);
+      const list = finalGroupMap.get(lKey);
+      if (!list) {
+        lessonOrder.push(lKey);
+        finalGroupMap.set(lKey, [it]);
+      } else {
+        list.push(it);
+      }
     }
 
-    return expanded.map((it) => {
-      const lKey = (it.lessonId || it.lessonName || it.id).trim().toLowerCase();
-      const group = finalGroupMap.get(lKey) || [it];
-      const pos = group.indexOf(it);
-      return {
-        ...it,
-        outcomeIndex: pos >= 0 ? pos + 1 : 1,
-        totalOutcomesInLesson: group.length,
-      };
-    });
+    const contiguousResult: MatrixRowLessonItem[] = [];
+    for (const lKey of lessonOrder) {
+      const group = finalGroupMap.get(lKey) || [];
+      group.forEach((it, pos) => {
+        contiguousResult.push({
+          ...it,
+          outcomeIndex: pos + 1,
+          totalOutcomesInLesson: group.length,
+        });
+      });
+    }
+    return contiguousResult;
   };
 
   type GroupedMatrixLesson = {
@@ -1440,14 +1474,18 @@ export const MatrixAndSpecificationWorkspace: React.FC<
       new Set(
         selectedItems
           .map((li) =>
-            cleanLearningOutcomeText(li.learningOutcomeText, li.lessonName)
+            cleanLearningOutcomeText(
+              li.learningOutcomeText,
+              li.lessonName,
+              subject
+            )
           )
           .filter(Boolean)
       )
     );
     const learningOutcomeText =
       uniqueOutcomeTexts.join('\n') ||
-      cleanLearningOutcomeText(row.learningOutcomeText);
+      cleanLearningOutcomeText(row.learningOutcomeText, row.knowledgeUnit, subject);
 
     return {
       ...row,
@@ -1511,7 +1549,11 @@ export const MatrixAndSpecificationWorkspace: React.FC<
       new Set(
         fallbackItems
           .map((li) =>
-            cleanLearningOutcomeText(li.learningOutcomeText, li.lessonName)
+            cleanLearningOutcomeText(
+              li.learningOutcomeText,
+              li.lessonName,
+              subject
+            )
           )
           .filter(Boolean)
       )
@@ -3529,64 +3571,82 @@ export const MatrixAndSpecificationWorkspace: React.FC<
       );
       if (selectedLessons.length === 0) {
         const rMetric = computedSummary.rowMetrics[row.id];
-        const cleanedRowYccd = cleanLearningOutcomeText(
+        const fallbackOutcomes = splitLessonOutcomes(
           row.learningOutcomeText,
-          row.knowledgeUnit
+          row.knowledgeUnit,
+          subject
         );
-        const cols = [
-          `"${idx + 1}"`,
-          `"${row.chapterCode} - ${row.topicTitle.replace(/"/g, '""')}"`,
-          `"${row.knowledgeUnit.replace(/"/g, '""')}"`,
-          `"${getPeriodsForSpecRow(row)}"`,
-          `"${cleanedRowYccd.replace(/"/g, '""')}"`,
-        ];
-        for (const fg of MATRIX_FORMAT_GROUPS) {
-          for (const lc of MATRIX_LEVEL_COLUMNS) {
-            const cell = activeFormatGroups.includes(fg.code)
-              ? row.cells.find(
-                  (c) => c.formatGroup === fg.code && c.levelColumn === lc.code
-                )
-              : undefined;
-            cols.push(`"${cell?.questionCount || 0}"`);
-            cols.push(`"${(cell?.points || 0).toFixed(2)}"`);
+        const safeOutcomes =
+          fallbackOutcomes.length > 0
+            ? fallbackOutcomes
+            : [
+                cleanLearningOutcomeText(
+                  row.learningOutcomeText,
+                  row.knowledgeUnit,
+                  subject
+                ),
+              ];
+        safeOutcomes.forEach((singleOutcome, oIdx) => {
+          const isFirstOut = oIdx === 0;
+          const cols = [
+            `"${idx + 1}"`,
+            `"${row.chapterCode} - ${row.topicTitle.replace(/"/g, '""')}"`,
+            `"${row.knowledgeUnit.replace(/"/g, '""')}"`,
+            `"${getPeriodsForSpecRow(row)}"`,
+            `"${singleOutcome.replace(/"/g, '""')}"`,
+          ];
+          for (const fg of MATRIX_FORMAT_GROUPS) {
+            for (const lc of MATRIX_LEVEL_COLUMNS) {
+              const cell =
+                isFirstOut && activeFormatGroups.includes(fg.code)
+                  ? row.cells.find(
+                      (c) =>
+                        c.formatGroup === fg.code && c.levelColumn === lc.code
+                    )
+                  : undefined;
+              cols.push(`"${cell?.questionCount || 0}"`);
+              cols.push(`"${(cell?.points || 0).toFixed(2)}"`);
+            }
           }
-        }
-        cols.push(
-          `"${rMetric?.totalQuestions || 0}"`,
-          `"${(rMetric?.totalPoints || 0).toFixed(2)}"`,
-          `"${(rMetric?.percentageOfExam || 0).toFixed(1)}%"`,
-          `"${row.competencyAssessed.replace(/"/g, '""')}"`
-        );
-        lines.push(cols.join(','));
+          cols.push(
+            `"${isFirstOut ? rMetric?.totalQuestions || 0 : 0}"`,
+            `"${(isFirstOut ? rMetric?.totalPoints || 0 : 0).toFixed(2)}"`,
+            `"${(isFirstOut ? rMetric?.percentageOfExam || 0 : 0).toFixed(1)}%"`,
+            `"${row.competencyAssessed.replace(/"/g, '""')}"`
+          );
+          lines.push(cols.join(','));
+        });
         return;
       }
 
-      selectedLessons.forEach((li) => {
+      const specEntries = buildSingleOutcomeSpecificationRows(
+        selectedLessons,
+        subject
+      );
+      specEntries.forEach((entry) => {
+        const li = entry.item;
         const lm = computedSummary.lessonMetrics[`${row.id}__${li.id}`];
-        const yccdText = cleanLearningOutcomeText(
-          li.learningOutcomeText,
-          li.lessonName
-        );
         const cols = [
           `"${idx + 1}"`,
           `"${row.chapterCode} - ${row.topicTitle.replace(/"/g, '""')}"`,
-          `"${li.lessonName.replace(/"/g, '""')}"`,
-          `"${li.periodsCount}"`,
-          `"${yccdText.replace(/"/g, '""')}"`,
+          `"${entry.lessonName.replace(/"/g, '""')}"`,
+          `"${entry.periodsCount}"`,
+          `"${entry.outcomeText.replace(/"/g, '""')}"`,
         ];
         for (const fg of MATRIX_FORMAT_GROUPS) {
           for (const lc of MATRIX_LEVEL_COLUMNS) {
-            const cell = activeFormatGroups.includes(fg.code)
-              ? getLessonItemCell(li, fg.code, lc.code)
-              : { questionCount: 0, points: 0 };
+            const cell =
+              !entry.isSubSplitLine && activeFormatGroups.includes(fg.code)
+                ? getLessonItemCell(li, fg.code, lc.code)
+                : { questionCount: 0, points: 0 };
             cols.push(`"${cell.questionCount || 0}"`);
             cols.push(`"${(cell.points || 0).toFixed(2)}"`);
           }
         }
         cols.push(
-          `"${lm?.totalQuestions || 0}"`,
-          `"${(lm?.totalPoints || 0).toFixed(2)}"`,
-          `"${(lm?.percentageOfExam || 0).toFixed(1)}%"`,
+          `"${!entry.isSubSplitLine ? lm?.totalQuestions || 0 : 0}"`,
+          `"${(!entry.isSubSplitLine ? lm?.totalPoints || 0 : 0).toFixed(2)}"`,
+          `"${(!entry.isSubSplitLine ? lm?.percentageOfExam || 0 : 0).toFixed(1)}%"`,
           `"${row.competencyAssessed.replace(/"/g, '""')}"`
         );
         lines.push(cols.join(','));
@@ -3687,59 +3747,90 @@ export const MatrixAndSpecificationWorkspace: React.FC<
         );
 
         if (selectedLessons.length === 0) {
-          const cleanRowOutcome = formatMathForWordHtml(
-            cleanLearningOutcomeText(r.learningOutcomeText, r.knowledgeUnit)
+          const fallbackOutcomes = splitLessonOutcomes(
+            r.learningOutcomeText,
+            r.knowledgeUnit,
+            subject
           );
-          return `<tr>
-            <td>${i + 1}</td>
-            <td class="text-left"><strong>${r.chapterCode}: ${formatMathForWordHtml(r.topicTitle)}</strong><br/>(${getPeriodsForSpecRow(r)} tiết)</td>
-            <td class="text-left"><strong>${formatMathForWordHtml(r.knowledgeUnit)}</strong></td>
-            <td class="text-left">${cleanRowOutcome}</td>
-            ${MATRIX_FORMAT_GROUPS.map((fg) =>
-              MATRIX_LEVEL_COLUMNS.map((lc) => {
-                const c = activeFormatGroups.includes(fg.code)
-                  ? r.cells.find(
-                      (x) =>
-                        x.formatGroup === fg.code && x.levelColumn === lc.code
-                    )
-                  : undefined;
-                return `<td>${
-                  c && c.questionCount > 0
-                    ? `<strong>${c.questionCount}</strong>`
-                    : '-'
-                }</td>`;
-              }).join('')
-            ).join('')}
-            <td><strong>${rm?.totalQuestions || 0}</strong></td>
-            <td><strong>${(rm?.totalPoints || 0).toFixed(2)}</strong></td>
-          </tr>`;
+          const safeOutcomes =
+            fallbackOutcomes.length > 0
+              ? fallbackOutcomes
+              : [
+                  cleanLearningOutcomeText(
+                    r.learningOutcomeText,
+                    r.knowledgeUnit,
+                    subject
+                  ),
+                ];
+          return safeOutcomes
+            .map((singleOut, oIdx) => {
+              const isFirstOut = oIdx === 0;
+              return `<tr>
+                ${
+                  isFirstOut
+                    ? `<td rowspan="${safeOutcomes.length}">${i + 1}</td>
+                       <td rowspan="${safeOutcomes.length}" class="text-left"><strong>${r.chapterCode}: ${formatMathForWordHtml(r.topicTitle)}</strong><br/>(${getPeriodsForSpecRow(r)} tiết)</td>
+                       <td rowspan="${safeOutcomes.length}" class="text-left"><strong>${formatMathForWordHtml(r.knowledgeUnit)}</strong></td>`
+                    : ''
+                }
+                <td class="text-left">${safeOutcomes.length > 1 ? '- ' : ''}${formatMathForWordHtml(singleOut)}</td>
+                ${
+                  isFirstOut
+                    ? `${MATRIX_FORMAT_GROUPS.map((fg) =>
+                        MATRIX_LEVEL_COLUMNS.map((lc) => {
+                          const c = activeFormatGroups.includes(fg.code)
+                            ? r.cells.find(
+                                (x) =>
+                                  x.formatGroup === fg.code &&
+                                  x.levelColumn === lc.code
+                              )
+                            : undefined;
+                          return `<td rowspan="${safeOutcomes.length}">${
+                            c && c.questionCount > 0
+                              ? `<strong>${c.questionCount}</strong>`
+                              : '-'
+                          }</td>`;
+                        }).join('')
+                      ).join('')}
+                      <td rowspan="${safeOutcomes.length}"><strong>${rm?.totalQuestions || 0}</strong></td>
+                      <td rowspan="${safeOutcomes.length}"><strong>${(rm?.totalPoints || 0).toFixed(2)}</strong></td>`
+                    : ''
+                }
+              </tr>`;
+            })
+            .join('');
         }
 
-        return selectedLessons
-          .map((li, lIdx) => {
-            const isFirst = lIdx === 0;
+        const specEntries = buildSingleOutcomeSpecificationRows(
+          selectedLessons,
+          subject
+        );
+
+        return specEntries
+          .map((entry, eIdx) => {
+            const li = entry.item;
+            const isFirstChapterRow = eIdx === 0;
             const lm = computedSummary.lessonMetrics[`${r.id}__${li.id}`];
-            const yccdText = formatMathForWordHtml(
-              cleanLearningOutcomeText(li.learningOutcomeText, li.lessonName)
-            );
-            const outcomeBadge =
-              (li.totalOutcomesInLesson || 1) > 1
-                ? ` <em>(YCCĐ ${li.outcomeIndex || 1}/${li.totalOutcomesInLesson})</em>`
-                : '';
+            const yccdText = formatMathForWordHtml(entry.outcomeText);
             return `<tr>
               ${
-                isFirst
-                  ? `<td rowspan="${selectedLessons.length}">${i + 1}</td>
-                     <td rowspan="${selectedLessons.length}" class="text-left"><strong>${r.chapterCode}: ${formatMathForWordHtml(r.topicTitle)}</strong><br/>(${getPeriodsForSpecRow(r)} tiết)</td>`
+                isFirstChapterRow
+                  ? `<td rowspan="${specEntries.length}">${i + 1}</td>
+                     <td rowspan="${specEntries.length}" class="text-left"><strong>${r.chapterCode}: ${formatMathForWordHtml(r.topicTitle)}</strong><br/>(${getPeriodsForSpecRow(r)} tiết)</td>`
                   : ''
               }
-              <td class="text-left"><strong>${formatMathForWordHtml(li.lessonName)}</strong> (${li.periodsCount} tiết)${outcomeBadge}</td>
-              <td class="text-left">${yccdText}</td>
+              ${
+                entry.isFirstInLesson
+                  ? `<td rowspan="${entry.lessonRowSpan}" class="text-left"><strong>${formatMathForWordHtml(entry.lessonName)}</strong> (${entry.periodsCount} tiết)</td>`
+                  : ''
+              }
+              <td class="text-left">${entry.totalOutcomesInLesson > 1 ? '- ' : ''}${yccdText}</td>
               ${MATRIX_FORMAT_GROUPS.map((fg) =>
                 MATRIX_LEVEL_COLUMNS.map((lc) => {
-                  const c = activeFormatGroups.includes(fg.code)
-                    ? getLessonItemCell(li, fg.code, lc.code)
-                    : { questionCount: 0, points: 0 };
+                  const c =
+                    !entry.isSubSplitLine && activeFormatGroups.includes(fg.code)
+                      ? getLessonItemCell(li, fg.code, lc.code)
+                      : { questionCount: 0, points: 0 };
                   return `<td>${
                     c.questionCount > 0
                       ? `<strong>${c.questionCount}</strong>`
@@ -3747,8 +3838,8 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                   }</td>`;
                 }).join('')
               ).join('')}
-              <td><strong>${lm?.totalQuestions || 0}</strong></td>
-              <td><strong>${(lm?.totalPoints || 0).toFixed(2)}</strong></td>
+              <td><strong>${!entry.isSubSplitLine ? lm?.totalQuestions || 0 : '-'}</strong></td>
+              <td><strong>${!entry.isSubSplitLine ? (lm?.totalPoints || 0).toFixed(2) : '-'}</strong></td>
             </tr>`;
           })
           .join('');
@@ -6419,210 +6510,329 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                     !showAllInSpec && selectedOnly.length > 0
                       ? selectedOnly
                       : resolvedLessonItems;
-                  const spanCount = Math.max(1, displayedLessons.length);
 
                   if (resolvedLessonItems.length === 0) {
+                    const fallbackOutcomes = splitLessonOutcomes(
+                      row.learningOutcomeText,
+                      row.knowledgeUnit,
+                      subject
+                    );
+                    const safeOutcomes =
+                      fallbackOutcomes.length > 0
+                        ? fallbackOutcomes
+                        : [
+                            cleanLearningOutcomeText(
+                              row.learningOutcomeText,
+                              row.knowledgeUnit,
+                              subject
+                            ),
+                          ];
+                    const emptySpan = Math.max(1, safeOutcomes.length);
+
                     return (
-                      <tr key={row.id} className="hover:bg-slate-50/70">
-                        <td className="border border-slate-200 px-2.5 py-3 text-center font-bold">
-                          {idx + 1}
-                        </td>
-                        <td className="border border-slate-200 p-3 align-top">
-                          <div className="font-bold text-blue-800">
-                            {row.chapterCode}
-                          </div>
-                          <div className="font-medium text-slate-900 mt-0.5">
-                            {row.topicTitle}
-                          </div>
-                          <div className="mt-1.5 inline-flex items-center px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
-                            {getPeriodsForSpecRow(row)} tiết
-                          </div>
-                        </td>
-                        <td className="border border-slate-200 p-3 align-top font-medium text-slate-800">
-                          <div className="text-xs text-slate-800">
-                            {row.knowledgeUnit}
-                          </div>
-                        </td>
-                        <td className="border border-slate-200 p-3 align-top space-y-2">
-                          <div className="flex items-start justify-between gap-2">
-                            <div>
-                              <span className="font-mono font-bold text-blue-700 mr-1.5">
-                                [{row.learningOutcomeCode}]
-                              </span>
-                              <span className="text-slate-900 leading-relaxed">
-                                {row.learningOutcomeText}
-                              </span>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setEditingOutcomeRowId(row.id);
-                                setEditingOutcomeText(row.learningOutcomeText);
-                                setEditingOutcomeReason('');
-                              }}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-blue-50 text-blue-700 hover:bg-blue-100 text-[11px] font-semibold shrink-0 cursor-pointer"
+                      <React.Fragment key={row.id}>
+                        {safeOutcomes.map((singleOut, oIdx) => {
+                          const isFirstOut = oIdx === 0;
+                          return (
+                            <tr
+                              key={`spec-empty-${row.id}-${oIdx}`}
+                              className="hover:bg-slate-50/70"
                             >
-                              <Edit3 className="w-3 h-3" />
-                              Sửa YCCĐ
-                            </button>
-                          </div>
-                        </td>
-                        {MATRIX_FORMAT_GROUPS.map((fg) =>
-                          MATRIX_LEVEL_COLUMNS.map((lc) => {
-                            const c = activeFormatGroups.includes(fg.code)
-                              ? row.cells.find(
-                                  (x) =>
-                                    x.formatGroup === fg.code &&
-                                    x.levelColumn === lc.code
-                                )
-                              : undefined;
-                            const count = c?.questionCount || 0;
-                            return (
-                              <td
-                                key={`spec-empty-cell-${row.id}-${fg.code}-${lc.code}`}
-                                className={`border border-slate-200 px-1.5 py-2 text-center font-mono ${
-                                  count > 0
-                                    ? 'bg-blue-50/60 font-bold text-blue-800'
-                                    : 'text-slate-400'
-                                }`}
-                              >
-                                {count > 0 ? `${count} câu` : '-'}
+                              {isFirstOut && (
+                                <td
+                                  rowSpan={emptySpan}
+                                  className="border border-slate-200 px-2.5 py-3 text-center font-bold align-top"
+                                >
+                                  {idx + 1}
+                                </td>
+                              )}
+                              {isFirstOut && (
+                                <td
+                                  rowSpan={emptySpan}
+                                  className="border border-slate-200 p-3 align-top"
+                                >
+                                  <div className="font-bold text-blue-800">
+                                    {row.chapterCode}
+                                  </div>
+                                  <div className="font-medium text-slate-900 mt-0.5">
+                                    {row.topicTitle}
+                                  </div>
+                                  <div className="mt-1.5 inline-flex items-center px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                    {getPeriodsForSpecRow(row)} tiết
+                                  </div>
+                                </td>
+                              )}
+                              {isFirstOut && (
+                                <td
+                                  rowSpan={emptySpan}
+                                  className="border border-slate-200 p-3 align-top font-medium text-slate-800"
+                                >
+                                  <div className="text-xs text-slate-800">
+                                    {row.knowledgeUnit}
+                                  </div>
+                                </td>
+                              )}
+                              <td className="border border-slate-200 p-3 align-top space-y-1.5">
+                                <div className="flex items-start justify-between gap-2">
+                                  <div className="text-xs text-slate-900 leading-relaxed">
+                                    {safeOutcomes.length > 1 ? '- ' : ''}
+                                    {singleOut}
+                                  </div>
+                                  {isFirstOut && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingOutcomeRowId(row.id);
+                                        setEditingOutcomeText(
+                                          row.learningOutcomeText
+                                        );
+                                        setEditingOutcomeReason('');
+                                      }}
+                                      className="inline-flex items-center gap-1 px-2 py-1 rounded bg-blue-50 text-blue-700 hover:bg-blue-100 text-[11px] font-semibold shrink-0 cursor-pointer"
+                                    >
+                                      <Edit3 className="w-3 h-3" />
+                                      Sửa YCCĐ
+                                    </button>
+                                  )}
+                                </div>
                               </td>
-                            );
-                          })
-                        )}
-                        <td className="border border-slate-200 px-2 py-2 text-center font-mono font-bold text-slate-900 bg-slate-50">
-                          {rm?.totalQuestions || 0}
-                        </td>
-                        <td className="border border-slate-200 px-2 py-2 text-center font-mono font-bold text-blue-700 bg-slate-50">
-                          {(rm?.totalPoints || 0).toFixed(2)}đ
-                        </td>
-                        <td className="border border-slate-200 p-3 align-top">
-                          <textarea
-                            rows={2}
-                            value={row.note || ''}
-                            onChange={(e) =>
-                              setSpecRows((prev) =>
-                                prev.map((r) =>
-                                  r.id === row.id
-                                    ? { ...r, note: e.target.value }
-                                    : r
-                                )
-                              )
-                            }
-                            placeholder="Ghi chú đặc tả..."
-                            className="w-full text-xs text-slate-700 bg-white border border-slate-200 rounded p-1.5"
-                          />
-                        </td>
-                      </tr>
+                              {isFirstOut &&
+                                MATRIX_FORMAT_GROUPS.map((fg) =>
+                                  MATRIX_LEVEL_COLUMNS.map((lc) => {
+                                    const c = activeFormatGroups.includes(
+                                      fg.code
+                                    )
+                                      ? row.cells.find(
+                                          (x) =>
+                                            x.formatGroup === fg.code &&
+                                            x.levelColumn === lc.code
+                                        )
+                                      : undefined;
+                                    const count = c?.questionCount || 0;
+                                    return (
+                                      <td
+                                        key={`spec-empty-cell-${row.id}-${fg.code}-${lc.code}`}
+                                        rowSpan={emptySpan}
+                                        className={`border border-slate-200 px-1.5 py-2 text-center font-mono ${
+                                          count > 0
+                                            ? 'bg-blue-50/60 font-bold text-blue-800'
+                                            : 'text-slate-400'
+                                        }`}
+                                      >
+                                        {count > 0 ? `${count} câu` : '-'}
+                                      </td>
+                                    );
+                                  })
+                                )}
+                              {isFirstOut && (
+                                <td
+                                  rowSpan={emptySpan}
+                                  className="border border-slate-200 px-2 py-2 text-center font-mono font-bold text-slate-900 bg-slate-50"
+                                >
+                                  {rm?.totalQuestions || 0}
+                                </td>
+                              )}
+                              {isFirstOut && (
+                                <td
+                                  rowSpan={emptySpan}
+                                  className="border border-slate-200 px-2 py-2 text-center font-mono font-bold text-blue-700 bg-slate-50"
+                                >
+                                  {(rm?.totalPoints || 0).toFixed(2)}đ
+                                </td>
+                              )}
+                              {isFirstOut && (
+                                <td
+                                  rowSpan={emptySpan}
+                                  className="border border-slate-200 p-3 align-top"
+                                >
+                                  <textarea
+                                    rows={2}
+                                    value={row.note || ''}
+                                    onChange={(e) =>
+                                      setSpecRows((prev) =>
+                                        prev.map((r) =>
+                                          r.id === row.id
+                                            ? { ...r, note: e.target.value }
+                                            : r
+                                        )
+                                      )
+                                    }
+                                    placeholder="Ghi chú đặc tả..."
+                                    className="w-full text-xs text-slate-700 bg-white border border-slate-200 rounded p-1.5"
+                                  />
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        })}
+                      </React.Fragment>
                     );
                   }
 
+                  // Gom các dòng YCCĐ hiển thị theo đúng tên bài học liền kề để gộp ô Tên bài (rowSpan) và mỗi dòng ghi 1 YCCĐ
+                  const groupedForTab2 =
+                    groupLessonItemsByUniqueLesson(displayedLessons);
+                  const flatSpecRows = groupedForTab2.flatMap((grp) =>
+                    grp.items.map((li, idxInGrp) => ({
+                      li,
+                      grp,
+                      isFirstInLesson: idxInGrp === 0,
+                      lessonRowSpan: grp.items.length,
+                      outcomeIdxInLesson: idxInGrp + 1,
+                      totalOutcomesInLesson: grp.items.length,
+                    }))
+                  );
+                  const spanCount = Math.max(1, flatSpecRows.length);
+
                   return (
                     <React.Fragment key={row.id}>
-                      {displayedLessons.map((li, lIdx) => {
-                        const isFirstLesson = lIdx === 0;
-                        const lm =
-                          computedSummary.lessonMetrics[`${row.id}__${li.id}`];
-                        const lessonYccdText = cleanLearningOutcomeText(
-                          li.learningOutcomeText,
-                          li.lessonName
-                        );
-                        const totalOutcomesForThisLesson =
-                          li.totalOutcomesInLesson || 1;
-                        const outcomeIdxForThisLesson = li.outcomeIndex || 1;
+                      {flatSpecRows.map(
+                        (
+                          {
+                            li,
+                            grp,
+                            isFirstInLesson,
+                            lessonRowSpan,
+                            outcomeIdxInLesson,
+                            totalOutcomesInLesson,
+                          },
+                          lIdx
+                        ) => {
+                          const isFirstLesson = lIdx === 0;
+                          const lm =
+                            computedSummary.lessonMetrics[
+                              `${row.id}__${li.id}`
+                            ];
+                          const lessonYccdText = cleanLearningOutcomeText(
+                            li.learningOutcomeText,
+                            li.lessonName,
+                            subject
+                          );
 
-                        return (
-                          <tr
-                            key={`spec-${row.id}-${li.id}`}
-                            className={`hover:bg-slate-50/70 ${
-                              !li.selected ? 'bg-slate-50/60 opacity-60' : ''
-                            }`}
-                          >
-                            {isFirstLesson && (
-                              <td
-                                rowSpan={spanCount}
-                                className="border border-slate-200 px-2.5 py-3 text-center font-bold align-top"
-                              >
-                                {idx + 1}
-                              </td>
-                            )}
-                            {isFirstLesson && (
-                              <td
-                                rowSpan={spanCount}
-                                className="border border-slate-200 p-3 align-top"
-                              >
-                                <div className="font-bold text-blue-800">
-                                  {row.chapterCode}
-                                </div>
-                                <div className="font-medium text-slate-900 mt-0.5">
-                                  {row.topicTitle}
-                                </div>
-                                <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
-                                  <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
-                                    {getPeriodsForSpecRow(row)} tiết
-                                  </span>
-                                  <span className="text-[10px] font-semibold text-blue-700">
-                                    ({selectedLessonCount}/
-                                    {resolvedLessonItems.length} dòng YCCĐ)
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleSetAllRowLessonsSelected(
-                                        row.id,
-                                        true
-                                      )
-                                    }
-                                    className="text-[10px] font-semibold text-blue-600 hover:underline cursor-pointer"
-                                  >
-                                    Chọn tất cả
-                                  </button>
-                                </div>
-                              </td>
-                            )}
-                            <td className="border border-slate-200 p-2.5 align-top font-medium text-slate-800">
-                              <div className="space-y-1">
-                                <label className="flex items-start gap-2 cursor-pointer select-none text-xs leading-snug">
-                                  <input
-                                    type="checkbox"
-                                    checked={li.selected}
-                                    onChange={() =>
-                                      handleToggleRowLessonItem(row.id, li.id)
-                                    }
-                                    className="mt-0.5 h-3.5 w-3.5 rounded-xs border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
-                                  />
-                                  <span
-                                    className={
-                                      li.selected
-                                        ? 'font-semibold text-slate-900'
-                                        : 'text-slate-400 line-through font-normal'
-                                    }
-                                  >
-                                    {li.lessonName}{' '}
-                                    <span className="text-[10px] font-mono text-slate-500">
-                                      ({li.periodsCount}t)
+                          return (
+                            <tr
+                              key={`spec-${row.id}-${li.id}`}
+                              className={`hover:bg-slate-50/70 ${
+                                !li.selected ? 'bg-slate-50/60 opacity-60' : ''
+                              }`}
+                            >
+                              {isFirstLesson && (
+                                <td
+                                  rowSpan={spanCount}
+                                  className="border border-slate-200 px-2.5 py-3 text-center font-bold align-top"
+                                >
+                                  {idx + 1}
+                                </td>
+                              )}
+                              {isFirstLesson && (
+                                <td
+                                  rowSpan={spanCount}
+                                  className="border border-slate-200 p-3 align-top"
+                                >
+                                  <div className="font-bold text-blue-800">
+                                    {row.chapterCode}
+                                  </div>
+                                  <div className="font-medium text-slate-900 mt-0.5">
+                                    {row.topicTitle}
+                                  </div>
+                                  <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
+                                    <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                      {getPeriodsForSpecRow(row)} tiết
                                     </span>
-                                  </span>
-                                </label>
-                                <div className="pl-5 flex flex-wrap items-center gap-1">
-                                  {totalOutcomesForThisLesson > 1 && (
-                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                                      YCCĐ {outcomeIdxForThisLesson}/
-                                      {totalOutcomesForThisLesson}
+                                    <span className="text-[10px] font-semibold text-blue-700">
+                                      ({selectedLessonCount}/
+                                      {resolvedLessonItems.length} dòng YCCĐ)
                                     </span>
-                                  )}
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleAddOutcomeRowForLesson(row.id, li)
-                                    }
-                                    className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 cursor-pointer"
-                                    title="Tách / Thêm 1 dòng Yêu cầu cần đạt mới cho bài học này"
-                                  >
-                                    + YCCĐ
-                                  </button>
-                                  {totalOutcomesForThisLesson > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleSetAllRowLessonsSelected(
+                                          row.id,
+                                          true
+                                        )
+                                      }
+                                      className="text-[10px] font-semibold text-blue-600 hover:underline cursor-pointer"
+                                    >
+                                      Chọn tất cả
+                                    </button>
+                                  </div>
+                                </td>
+                              )}
+                              {isFirstInLesson && (
+                                <td
+                                  rowSpan={lessonRowSpan}
+                                  className="border border-slate-200 p-2.5 align-top font-medium text-slate-800 bg-white"
+                                >
+                                  <div className="space-y-1.5">
+                                    <label className="flex items-start gap-2 cursor-pointer select-none text-xs leading-snug">
+                                      <input
+                                        type="checkbox"
+                                        checked={grp.selected}
+                                        onChange={() =>
+                                          handleToggleGroupedLesson(
+                                            row.id,
+                                            grp.items.map((x) => x.id),
+                                            !grp.selected
+                                          )
+                                        }
+                                        className="mt-0.5 h-3.5 w-3.5 rounded-xs border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
+                                      />
+                                      <span
+                                        className={
+                                          grp.selected
+                                            ? 'font-semibold text-slate-900'
+                                            : 'text-slate-400 line-through font-normal'
+                                        }
+                                      >
+                                        {grp.lessonName}{' '}
+                                        <span className="text-[10px] font-mono text-slate-500">
+                                          ({grp.periodsCount}t)
+                                        </span>
+                                      </span>
+                                    </label>
+                                    <div className="pl-5 flex flex-wrap items-center gap-1">
+                                      {totalOutcomesInLesson > 1 && (
+                                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                          {totalOutcomesInLesson} YCCĐ
+                                        </span>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleAddOutcomeRowForLesson(
+                                            row.id,
+                                            grp.items[grp.items.length - 1]
+                                          )
+                                        }
+                                        className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 cursor-pointer"
+                                        title="Tách / Thêm 1 dòng Yêu cầu cần đạt mới cho bài học này"
+                                      >
+                                        + YCCĐ
+                                      </button>
+                                    </div>
+                                  </div>
+                                </td>
+                              )}
+                              <td className="border border-slate-200 p-2.5 align-top space-y-1">
+                                {totalOutcomesInLesson > 1 && (
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                                      <input
+                                        type="checkbox"
+                                        checked={li.selected}
+                                        onChange={() =>
+                                          handleToggleRowLessonItem(
+                                            row.id,
+                                            li.id
+                                          )
+                                        }
+                                        className="h-3 w-3 rounded-xs border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                      />
+                                      <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                                        YCCĐ {outcomeIdxInLesson}/
+                                        {totalOutcomesInLesson}
+                                      </span>
+                                    </label>
                                     <button
                                       type="button"
                                       onClick={() =>
@@ -6631,93 +6841,91 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                                           li.id
                                         )
                                       }
-                                      className="px-1 py-0.5 rounded text-[10px] font-semibold bg-rose-50 text-rose-600 border border-rose-200 hover:bg-rose-100 cursor-pointer"
+                                      className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-50 text-rose-600 border border-rose-200 hover:bg-rose-100 cursor-pointer"
                                       title="Xóa dòng Yêu cầu cần đạt này"
                                     >
                                       ×
                                     </button>
-                                  )}
-                                </div>
-                              </div>
-                            </td>
-                            <td className="border border-slate-200 p-2.5 align-top space-y-1.5">
-                              <textarea
-                                rows={2}
-                                value={lessonYccdText}
-                                disabled={!li.selected}
-                                onChange={(e) =>
-                                  handleUpdateLessonOutcomeText(
-                                    row.id,
-                                    li.id,
-                                    e.target.value
-                                  )
-                                }
-                                className="w-full text-xs text-slate-900 leading-relaxed bg-slate-50/70 hover:bg-white focus:bg-white border border-slate-200 rounded p-1.5 focus:outline-hidden"
-                              />
-                            </td>
-                            {MATRIX_FORMAT_GROUPS.map((fg) =>
-                              MATRIX_LEVEL_COLUMNS.map((lc) => {
-                                const c =
-                                  li.selected &&
-                                  activeFormatGroups.includes(fg.code)
-                                    ? getLessonItemCell(li, fg.code, lc.code)
-                                    : { questionCount: 0, points: 0 };
-                                return (
-                                  <td
-                                    key={`spec-cell-${row.id}-${li.id}-${fg.code}-${lc.code}`}
-                                    className={`border border-slate-200 px-1.5 py-2 text-center font-mono ${
-                                      c.questionCount > 0
-                                        ? 'bg-blue-50/70 font-bold text-blue-800'
-                                        : 'text-slate-400'
-                                    }`}
-                                  >
-                                    {c.questionCount > 0 ? (
-                                      <div>
-                                        <div>{c.questionCount} câu</div>
-                                        <div className="text-[10px] font-normal text-slate-500">
-                                          ({c.points.toFixed(2)}đ)
-                                        </div>
-                                      </div>
-                                    ) : (
-                                      '-'
-                                    )}
-                                  </td>
-                                );
-                              })
-                            )}
-                            <td className="border border-slate-200 px-2 py-2 text-center font-mono font-bold text-slate-900 bg-slate-50/70">
-                              {li.selected ? lm?.totalQuestions || 0 : 0}
-                            </td>
-                            <td className="border border-slate-200 px-2 py-2 text-center font-mono font-bold text-blue-700 bg-slate-50/70">
-                              {li.selected
-                                ? `${(lm?.totalPoints || 0).toFixed(2)}đ`
-                                : '0.00đ'}
-                            </td>
-                            {isFirstLesson && (
-                              <td
-                                rowSpan={spanCount}
-                                className="border border-slate-200 p-2.5 align-top"
-                              >
+                                  </div>
+                                )}
                                 <textarea
                                   rows={2}
-                                  value={row.note || ''}
+                                  value={lessonYccdText}
+                                  disabled={!li.selected}
                                   onChange={(e) =>
-                                    setSpecRows((prev) =>
-                                      prev.map((r) =>
-                                        r.id === row.id
-                                          ? { ...r, note: e.target.value }
-                                          : r
-                                      )
+                                    handleUpdateLessonOutcomeText(
+                                      row.id,
+                                      li.id,
+                                      e.target.value
                                     )
                                   }
-                                  placeholder="Ghi chú đặc tả..."
-                                  className="w-full text-xs text-slate-700 bg-white border border-slate-200 rounded p-1.5"
+                                  className="w-full text-xs text-slate-900 leading-relaxed bg-slate-50/70 hover:bg-white focus:bg-white border border-slate-200 rounded p-1.5 focus:outline-hidden"
                                 />
                               </td>
-                            )}
-                          </tr>
-                        );
-                      })}
+                              {MATRIX_FORMAT_GROUPS.map((fg) =>
+                                MATRIX_LEVEL_COLUMNS.map((lc) => {
+                                  const c =
+                                    li.selected &&
+                                    activeFormatGroups.includes(fg.code)
+                                      ? getLessonItemCell(li, fg.code, lc.code)
+                                      : { questionCount: 0, points: 0 };
+                                  return (
+                                    <td
+                                      key={`spec-cell-${row.id}-${li.id}-${fg.code}-${lc.code}`}
+                                      className={`border border-slate-200 px-1.5 py-2 text-center font-mono ${
+                                        c.questionCount > 0
+                                          ? 'bg-blue-50/70 font-bold text-blue-800'
+                                          : 'text-slate-400'
+                                      }`}
+                                    >
+                                      {c.questionCount > 0 ? (
+                                        <div>
+                                          <div>{c.questionCount} câu</div>
+                                          <div className="text-[10px] font-normal text-slate-500">
+                                            ({c.points.toFixed(2)}đ)
+                                          </div>
+                                        </div>
+                                      ) : (
+                                        '-'
+                                      )}
+                                    </td>
+                                  );
+                                })
+                              )}
+                              <td className="border border-slate-200 px-2 py-2 text-center font-mono font-bold text-slate-900 bg-slate-50/70">
+                                {li.selected ? lm?.totalQuestions || 0 : 0}
+                              </td>
+                              <td className="border border-slate-200 px-2 py-2 text-center font-mono font-bold text-blue-700 bg-slate-50/70">
+                                {li.selected
+                                  ? `${(lm?.totalPoints || 0).toFixed(2)}đ`
+                                  : '0.00đ'}
+                              </td>
+                              {isFirstLesson && (
+                                <td
+                                  rowSpan={spanCount}
+                                  className="border border-slate-200 p-2.5 align-top"
+                                >
+                                  <textarea
+                                    rows={2}
+                                    value={row.note || ''}
+                                    onChange={(e) =>
+                                      setSpecRows((prev) =>
+                                        prev.map((r) =>
+                                          r.id === row.id
+                                            ? { ...r, note: e.target.value }
+                                            : r
+                                        )
+                                      )
+                                    }
+                                    placeholder="Ghi chú đặc tả..."
+                                    className="w-full text-xs text-slate-700 bg-white border border-slate-200 rounded p-1.5"
+                                  />
+                                </td>
+                              )}
+                            </tr>
+                          );
+                        }
+                      )}
                     </React.Fragment>
                   );
                 })}
@@ -7100,102 +7308,160 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                     ).filter((li) => li.selected);
 
                     if (selectedLessons.length === 0) {
+                      const fallbackOutcomes = splitLessonOutcomes(
+                        r.learningOutcomeText,
+                        r.knowledgeUnit,
+                        subject
+                      );
+                      const safeOutcomes =
+                        fallbackOutcomes.length > 0
+                          ? fallbackOutcomes
+                          : [
+                              cleanLearningOutcomeText(
+                                r.learningOutcomeText,
+                                r.knowledgeUnit,
+                                subject
+                              ),
+                            ];
                       return (
-                        <tr key={r.id}>
-                          <td className="border border-slate-800 px-2 py-1.5 text-center">
-                            {i + 1}
-                          </td>
-                          <td className="border border-slate-800 px-2 py-1.5 font-semibold">
-                            {r.chapterCode}: {r.topicTitle}
-                          </td>
-                          <td className="border border-slate-800 px-2 py-1.5">
-                            {r.knowledgeUnit}
-                          </td>
-                          <td className="border border-slate-800 px-2 py-1.5">
-                            <strong>[{r.learningOutcomeCode}]</strong>{' '}
-                            {r.learningOutcomeText}
-                          </td>
-                          {MATRIX_FORMAT_GROUPS.map((fg) =>
-                            MATRIX_LEVEL_COLUMNS.map((lc) => {
-                              const c = activeFormatGroups.includes(fg.code)
-                                ? r.cells.find(
-                                    (x) =>
-                                      x.formatGroup === fg.code &&
-                                      x.levelColumn === lc.code
-                                  )
-                                : undefined;
-                              return (
-                                <td
-                                  key={`a4-spec-empty-${r.id}-${fg.code}-${lc.code}`}
-                                  className="border border-slate-800 px-1 py-1.5 text-center font-mono"
-                                >
-                                  {c && c.questionCount > 0
-                                    ? c.questionCount
-                                    : '-'}
+                        <React.Fragment key={r.id}>
+                          {safeOutcomes.map((singleOut, oIdx) => {
+                            const isFirstOut = oIdx === 0;
+                            return (
+                              <tr key={`a4-spec-empty-${r.id}-${oIdx}`}>
+                                {isFirstOut && (
+                                  <td
+                                    rowSpan={safeOutcomes.length}
+                                    className="border border-slate-800 px-2 py-1.5 text-center align-top"
+                                  >
+                                    {i + 1}
+                                  </td>
+                                )}
+                                {isFirstOut && (
+                                  <td
+                                    rowSpan={safeOutcomes.length}
+                                    className="border border-slate-800 px-2 py-1.5 font-semibold align-top"
+                                  >
+                                    {r.chapterCode}: {r.topicTitle}
+                                  </td>
+                                )}
+                                {isFirstOut && (
+                                  <td
+                                    rowSpan={safeOutcomes.length}
+                                    className="border border-slate-800 px-2 py-1.5 align-top"
+                                  >
+                                    {r.knowledgeUnit}
+                                  </td>
+                                )}
+                                <td className="border border-slate-800 px-2 py-1.5">
+                                  {safeOutcomes.length > 1 ? '- ' : ''}
+                                  {singleOut}
                                 </td>
-                              );
-                            })
-                          )}
-                          <td className="border border-slate-800 px-2 py-1.5 text-center font-bold">
-                            {rm?.totalQuestions || 0}
-                          </td>
-                          <td className="border border-slate-800 px-2 py-1.5 text-center font-bold">
-                            {(rm?.totalPoints || 0).toFixed(2)}đ
-                          </td>
-                        </tr>
+                                {isFirstOut &&
+                                  MATRIX_FORMAT_GROUPS.map((fg) =>
+                                    MATRIX_LEVEL_COLUMNS.map((lc) => {
+                                      const c = activeFormatGroups.includes(
+                                        fg.code
+                                      )
+                                        ? r.cells.find(
+                                            (x) =>
+                                              x.formatGroup === fg.code &&
+                                              x.levelColumn === lc.code
+                                          )
+                                        : undefined;
+                                      return (
+                                        <td
+                                          key={`a4-spec-empty-${r.id}-${fg.code}-${lc.code}`}
+                                          rowSpan={safeOutcomes.length}
+                                          className="border border-slate-800 px-1 py-1.5 text-center font-mono"
+                                        >
+                                          {c && c.questionCount > 0
+                                            ? c.questionCount
+                                            : '-'}
+                                        </td>
+                                      );
+                                    })
+                                  )}
+                                {isFirstOut && (
+                                  <td
+                                    rowSpan={safeOutcomes.length}
+                                    className="border border-slate-800 px-2 py-1.5 text-center font-bold"
+                                  >
+                                    {rm?.totalQuestions || 0}
+                                  </td>
+                                )}
+                                {isFirstOut && (
+                                  <td
+                                    rowSpan={safeOutcomes.length}
+                                    className="border border-slate-800 px-2 py-1.5 text-center font-bold"
+                                  >
+                                    {(rm?.totalPoints || 0).toFixed(2)}đ
+                                  </td>
+                                )}
+                              </tr>
+                            );
+                          })}
+                        </React.Fragment>
                       );
                     }
 
+                    const specEntries = buildSingleOutcomeSpecificationRows(
+                      selectedLessons,
+                      subject
+                    );
+
                     return (
                       <React.Fragment key={r.id}>
-                        {selectedLessons.map((li, lIdx) => {
-                          const isFirst = lIdx === 0;
+                        {specEntries.map((entry, eIdx) => {
+                          const li = entry.item;
+                          const isFirstChapterRow = eIdx === 0;
                           const lm =
-                            computedSummary.lessonMetrics[`${r.id}__${li.id}`];
-                          const yccdCode =
-                            li.learningOutcomeCode || r.learningOutcomeCode;
-                          const yccdText = cleanLearningOutcomeText(
-                            li.learningOutcomeText,
-                            li.lessonName
-                          );
+                            computedSummary.lessonMetrics[
+                              `${r.id}__${li.id}`
+                            ];
                           return (
-                            <tr key={`a4-spec-${r.id}-${li.id}`}>
-                              {isFirst && (
+                            <tr key={`a4-spec-${r.id}-${li.id}-${eIdx}`}>
+                              {isFirstChapterRow && (
                                 <td
-                                  rowSpan={selectedLessons.length}
+                                  rowSpan={specEntries.length}
                                   className="border border-slate-800 px-2 py-1.5 text-center align-top"
                                 >
                                   {i + 1}
                                 </td>
                               )}
-                              {isFirst && (
+                              {isFirstChapterRow && (
                                 <td
-                                  rowSpan={selectedLessons.length}
+                                  rowSpan={specEntries.length}
                                   className="border border-slate-800 px-2 py-1.5 font-semibold align-top"
                                 >
                                   {r.chapterCode}: {r.topicTitle}
                                 </td>
                               )}
+                              {entry.isFirstInLesson && (
+                                <td
+                                  rowSpan={entry.lessonRowSpan}
+                                  className="border border-slate-800 px-2 py-1.5 align-top"
+                                >
+                                  <span className="font-semibold">
+                                    {entry.lessonName}
+                                  </span>{' '}
+                                  ({entry.periodsCount} tiết)
+                                </td>
+                              )}
                               <td className="border border-slate-800 px-2 py-1.5">
-                                <span className="font-semibold">
-                                  {li.lessonName}
-                                </span>{' '}
-                                ({li.periodsCount} tiết)
-                                {(li.totalOutcomesInLesson || 1) > 1
-                                  ? ` — YCCĐ ${li.outcomeIndex || 1}/${li.totalOutcomesInLesson}`
-                                  : ''}
-                              </td>
-                              <td className="border border-slate-800 px-2 py-1.5">
-                                {yccdText}
+                                {entry.totalOutcomesInLesson > 1 ? '- ' : ''}
+                                {entry.outcomeText}
                               </td>
                               {MATRIX_FORMAT_GROUPS.map((fg) =>
                                 MATRIX_LEVEL_COLUMNS.map((lc) => {
-                                  const c = activeFormatGroups.includes(fg.code)
-                                    ? getLessonItemCell(li, fg.code, lc.code)
-                                    : { questionCount: 0, points: 0 };
+                                  const c =
+                                    !entry.isSubSplitLine &&
+                                    activeFormatGroups.includes(fg.code)
+                                      ? getLessonItemCell(li, fg.code, lc.code)
+                                      : { questionCount: 0, points: 0 };
                                   return (
                                     <td
-                                      key={`a4-spec-cell-${r.id}-${li.id}-${fg.code}-${lc.code}`}
+                                      key={`a4-spec-cell-${r.id}-${li.id}-${eIdx}-${fg.code}-${lc.code}`}
                                       className="border border-slate-800 px-1 py-1.5 text-center font-mono font-semibold"
                                     >
                                       {c.questionCount > 0
@@ -7206,10 +7472,14 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                                 })
                               )}
                               <td className="border border-slate-800 px-2 py-1.5 text-center font-bold">
-                                {lm?.totalQuestions || 0}
+                                {!entry.isSubSplitLine
+                                  ? lm?.totalQuestions || 0
+                                  : '-'}
                               </td>
                               <td className="border border-slate-800 px-2 py-1.5 text-center font-bold">
-                                {(lm?.totalPoints || 0).toFixed(2)}đ
+                                {!entry.isSubSplitLine
+                                  ? `${(lm?.totalPoints || 0).toFixed(2)}đ`
+                                  : '-'}
                               </td>
                             </tr>
                           );

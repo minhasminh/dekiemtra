@@ -33,6 +33,7 @@ import {
   QuestionFormatCode,
   QuestionGroup,
   QuestionItem,
+  TeacherPermissionProfileSummary,
 } from '../types/domain';
 import {
   ASSESSMENT_RULES_BY_LEVEL,
@@ -42,6 +43,7 @@ import {
   getLevelForGrade,
   getRuleSetForLevel,
 } from '../services/business/assessmentRules';
+import { resolveTeacherScope } from '../services/business/teacherScopeUtils';
 import { cleanLearningOutcomeText } from '../services/business/examGenerationEngine';
 import {
   analyzeDocumentWithSmartAI,
@@ -70,6 +72,7 @@ import {
 import { MathFormulaView } from './MathFormulaView';
 import { SEED_CURRICULUM_TOPICS } from '../data/seedData';
 import {
+  areSubjectNamesEquivalent,
   cleanSingleTopicOrChapterTitle,
   formatTopicOptionDisplay,
   getSelectableLessonsForMatrix,
@@ -80,6 +83,11 @@ export interface SmartExamImportWorkspaceProps {
   topics: CurriculumTopic[];
   existingQuestions: QuestionItem[];
   globalLevelFilter: EducationLevelId | 'ALL';
+  teacherPermissionProfile?: TeacherPermissionProfileSummary | null;
+  enforceTeacherScope?: boolean;
+  schoolAllowedGrades?: number[];
+  userAssignedSubjects?: string[];
+  userAssignedGrades?: number[];
   onBulkAddQuestions: (
     items: Omit<QuestionItem, 'id' | 'code' | 'createdAt'>[]
   ) => QuestionItem[];
@@ -183,6 +191,11 @@ export const SmartExamImportWorkspace: React.FC<SmartExamImportWorkspaceProps> =
   topics,
   existingQuestions,
   globalLevelFilter,
+  teacherPermissionProfile,
+  enforceTeacherScope = false,
+  schoolAllowedGrades,
+  userAssignedSubjects,
+  userAssignedGrades,
   onBulkAddQuestions,
   onAddGroup,
   onAssignToGroup,
@@ -201,27 +214,37 @@ export const SmartExamImportWorkspace: React.FC<SmartExamImportWorkspaceProps> =
   const [directTextTitle, setDirectTextTitle] = useState('De_Sao_Chep_Truc_Tiep.txt');
   const [directTextInput, setDirectTextInput] = useState(DEFAULT_DIRECT_TEXT_SAMPLE);
 
-  const allowedImportLevels = useMemo<EducationLevelId[]>(() => {
-    if (topics.length > 0) {
-      const s = new Set(topics.map((t) => t.levelId));
-      const lvls: EducationLevelId[] = [];
-      if (s.has(EducationLevelId.PRIMARY)) lvls.push(EducationLevelId.PRIMARY);
-      if (s.has(EducationLevelId.LOWER_SECONDARY)) lvls.push(EducationLevelId.LOWER_SECONDARY);
-      if (lvls.length > 0) return lvls;
-    }
-    return [EducationLevelId.PRIMARY, EducationLevelId.LOWER_SECONDARY];
-  }, [topics]);
+  const importScope = useMemo(
+    () =>
+      resolveTeacherScope({
+        enforceTeacherScope,
+        teacherPermissionProfile,
+        schoolAllowedGrades,
+        userAssignedSubjects,
+        userAssignedGrades,
+        fallbackObservedGrades: topics.map((t) => Number(t.grade)),
+      }),
+    [
+      enforceTeacherScope,
+      teacherPermissionProfile,
+      schoolAllowedGrades,
+      userAssignedSubjects,
+      userAssignedGrades,
+      topics,
+    ]
+  );
 
-  // Cấu hình liên kết chương trình giáo dục (Bước 6)
-  const initialLevel =
+  const allowedImportLevels = importScope.allowedLevels;
+
+  // Cấu hình liên kết chương trình giáo dục (Bước 6) — khóa chặt theo phân quyền Cấp học · Môn học · Khối lớp
+  const initialCtx = importScope.getDefaultContextForLevel(
     globalLevelFilter !== 'ALL' && allowedImportLevels.includes(globalLevelFilter)
       ? globalLevelFilter
-      : allowedImportLevels[0] || EducationLevelId.LOWER_SECONDARY;
-  const [selectedLevelId, setSelectedLevelId] = useState<EducationLevelId>(initialLevel);
-  const [selectedGrade, setSelectedGrade] = useState<GradeNumber>(
-    initialLevel === EducationLevelId.PRIMARY ? 4 : 8
+      : allowedImportLevels[0]
   );
-  const [selectedSubject, setSelectedSubject] = useState<string>('Toán');
+  const [selectedLevelId, setSelectedLevelId] = useState<EducationLevelId>(initialCtx.levelId);
+  const [selectedGrade, setSelectedGrade] = useState<GradeNumber>(initialCtx.grade);
+  const [selectedSubject, setSelectedSubject] = useState<string>(initialCtx.subject);
   const [selectedTopicId, setSelectedTopicId] = useState<string>('');
   const [selectedLessonName, setSelectedLessonName] = useState<string>('');
   const [selectedOutcomeCode, setSelectedOutcomeCode] = useState<string>('');
@@ -229,15 +252,48 @@ export const SmartExamImportWorkspace: React.FC<SmartExamImportWorkspaceProps> =
   const [autoSuggestAiAnswerWhenMissing, setAutoSuggestAiAnswerWhenMissing] =
     useState<boolean>(false);
 
+  const allowedImportSubjects = useMemo<string[]>(
+    () => importScope.getAllowedSubjectsForLevels([selectedLevelId]),
+    [importScope, selectedLevelId]
+  );
+
+  const allowedImportGrades = useMemo<GradeNumber[]>(
+    () => importScope.getAllowedGradesForContext([selectedLevelId], selectedSubject),
+    [importScope, selectedLevelId, selectedSubject]
+  );
+
   useEffect(() => {
-    if (!allowedImportLevels.includes(selectedLevelId)) {
-      const nextLv = allowedImportLevels[0];
-      setSelectedLevelId(nextLv);
-      const r = getRuleSetForLevel(nextLv);
-      setSelectedGrade(r.grades[0]);
-      setSelectedSubject(r.subjects[0]);
+    if (allowedImportLevels.length > 0 && !allowedImportLevels.includes(selectedLevelId)) {
+      const next = importScope.getDefaultContextForLevel(allowedImportLevels[0]);
+      setSelectedLevelId(next.levelId);
+      setSelectedSubject(next.subject);
+      setSelectedGrade(next.grade);
+      return;
     }
-  }, [allowedImportLevels, selectedLevelId]);
+    if (
+      allowedImportSubjects.length > 0 &&
+      !allowedImportSubjects.some((s) => areSubjectNamesEquivalent(s, selectedSubject))
+    ) {
+      const nextSubj = allowedImportSubjects[0];
+      const nextGrades = importScope.getAllowedGradesForContext([selectedLevelId], nextSubj);
+      setSelectedSubject(nextSubj);
+      if (nextGrades.length > 0 && !nextGrades.includes(selectedGrade)) {
+        setSelectedGrade(nextGrades[0]);
+      }
+      return;
+    }
+    if (allowedImportGrades.length > 0 && !allowedImportGrades.includes(selectedGrade)) {
+      setSelectedGrade(allowedImportGrades[0]);
+    }
+  }, [
+    importScope,
+    allowedImportLevels,
+    allowedImportSubjects,
+    allowedImportGrades,
+    selectedLevelId,
+    selectedSubject,
+    selectedGrade,
+  ]);
 
   // Bộ lọc & Trạng thái hiển thị ở khung đối chiếu 2 cột (Bước 4 & 5)
   const [activeLeftPageFilter, setActiveLeftPageFilter] = useState<number | 'ALL'>('ALL');
@@ -274,10 +330,18 @@ export const SmartExamImportWorkspace: React.FC<SmartExamImportWorkspaceProps> =
 
   const mergedCatalogTopics = useMemo<CurriculumTopic[]>(() => {
     const map = new Map<string, CurriculumTopic>();
-    for (const t of topics) map.set(t.id, t);
-    for (const t of SEED_CURRICULUM_TOPICS) map.set(t.id, t);
+    for (const t of topics) {
+      if (importScope.isComboAllowed(t.levelId, t.subject, Number(t.grade))) {
+        map.set(t.id, t);
+      }
+    }
+    for (const t of SEED_CURRICULUM_TOPICS) {
+      if (importScope.isComboAllowed(t.levelId, t.subject, Number(t.grade))) {
+        map.set(t.id, t);
+      }
+    }
     return Array.from(map.values());
-  }, [topics]);
+  }, [topics, importScope]);
 
   const matchingTopics = useMemo<CurriculumTopic[]>(() => {
     const lessons = getSelectableLessonsForMatrix(
@@ -927,8 +991,20 @@ export const SmartExamImportWorkspace: React.FC<SmartExamImportWorkspaceProps> =
       return;
     }
 
+    const normalizedDraftsToSave = selectedDrafts.map((q) => {
+      if (importScope.isComboAllowed(q.levelId, q.subject, Number(q.grade))) {
+        return q;
+      }
+      return {
+        ...q,
+        levelId: selectedLevelId,
+        grade: selectedGrade,
+        subject: selectedSubject,
+      };
+    });
+
     const saveResult = saveImportedQuestionsAsDraftsToBank({
-      draftsToSave: selectedDrafts,
+      draftsToSave: normalizedDraftsToSave,
       authorName,
       onBulkAddQuestions,
       onAddGroup,
@@ -1514,10 +1590,10 @@ export const SmartExamImportWorkspace: React.FC<SmartExamImportWorkspaceProps> =
               value={selectedLevelId}
               onChange={(e) => {
                 const lv = e.target.value as EducationLevelId;
-                setSelectedLevelId(lv);
-                const r = getRuleSetForLevel(lv);
-                setSelectedGrade(r.grades[0]);
-                setSelectedSubject(r.subjects[0]);
+                const nextCtx = importScope.getDefaultContextForLevel(lv);
+                setSelectedLevelId(nextCtx.levelId);
+                setSelectedGrade(nextCtx.grade);
+                setSelectedSubject(nextCtx.subject);
               }}
               className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900"
             >
@@ -1538,7 +1614,7 @@ export const SmartExamImportWorkspace: React.FC<SmartExamImportWorkspaceProps> =
                 onChange={(e) => setSelectedGrade(Number(e.target.value) as GradeNumber)}
                 className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900"
               >
-                {currentRuleSet.grades.map((g) => (
+                {allowedImportGrades.map((g) => (
                   <option key={g} value={g}>
                     Lớp {g}
                   </option>
@@ -1550,10 +1626,20 @@ export const SmartExamImportWorkspace: React.FC<SmartExamImportWorkspaceProps> =
               <label className="block font-semibold text-slate-700 mb-1">Môn học</label>
               <select
                 value={selectedSubject}
-                onChange={(e) => setSelectedSubject(e.target.value)}
+                onChange={(e) => {
+                  const nextSubj = e.target.value;
+                  setSelectedSubject(nextSubj);
+                  const nextGrades = importScope.getAllowedGradesForContext(
+                    [selectedLevelId],
+                    nextSubj
+                  );
+                  if (nextGrades.length > 0 && !nextGrades.includes(selectedGrade)) {
+                    setSelectedGrade(nextGrades[0]);
+                  }
+                }}
                 className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900"
               >
-                {currentRuleSet.subjects.map((sub) => (
+                {allowedImportSubjects.map((sub) => (
                   <option key={sub} value={sub}>
                     {sub}
                   </option>

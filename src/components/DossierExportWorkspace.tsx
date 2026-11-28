@@ -43,6 +43,11 @@ import {
 } from '../types/domain';
 import { getApprovalStatusInfo } from '../services/business/assessmentRules';
 import {
+  buildSingleOutcomeSpecificationRows,
+  cleanLearningOutcomeText,
+  splitLessonOutcomes,
+} from '../data/matrixLessonCatalog';
+import {
   DEFAULT_12_APPRAISAL_CRITERIA,
   generateOfficialAppraisalMinutes,
   SCHOOL_USERS,
@@ -2383,123 +2388,181 @@ export const DossierExportWorkspace: React.FC<DossierExportWorkspaceProps> = ({
                       const selectedLessons = (r.lessonItems || []).filter(
                         (li) => li.selected
                       );
+                      const examSubj = dossierCtx.exam.subject || '';
 
                       if (selectedLessons.length === 0) {
+                        const fallbackOutcomes = splitLessonOutcomes(
+                          r.learningOutcomeText,
+                          r.knowledgeUnit,
+                          examSubj
+                        );
+                        const safeOutcomes =
+                          fallbackOutcomes.length > 0
+                            ? fallbackOutcomes
+                            : [
+                                cleanLearningOutcomeText(
+                                  r.learningOutcomeText,
+                                  r.knowledgeUnit,
+                                  examSubj
+                                ),
+                              ];
                         return (
-                          <tr key={r.id}>
-                            <td className="border border-slate-800 p-1.5 text-center">
-                              {idx + 1}
-                            </td>
-                            <td className="border border-slate-800 p-1.5 font-semibold">
-                              {r.chapterCode ? `${r.chapterCode}: ` : ''}
-                              {r.topicTitle}
-                            </td>
-                            <td className="border border-slate-800 p-1.5">
-                              {r.knowledgeUnit}
-                            </td>
-                            <td className="border border-slate-800 p-1.5">
-                              <span className="font-mono font-bold">
-                                [{r.learningOutcomeCode}]
-                              </span>{' '}
-                              <MathTextRenderer text={r.learningOutcomeText} />
-                            </td>
-                            {FORMAT_GROUP_DEFINITIONS.map((fg) =>
-                              LEVEL_COLUMN_DEFINITIONS.map((lv) => {
-                                const c = activeGroups.includes(fg.code)
-                                  ? r.cells.find(
-                                      (cell) =>
-                                        cell.formatGroup === fg.code &&
-                                        cell.levelColumn === lv.code
-                                    )
-                                  : undefined;
-                                return (
-                                  <td
-                                    key={`dos-spec-empty-${r.id}-${fg.code}-${lv.code}`}
-                                    className="border border-slate-800 p-1 text-center font-mono"
-                                  >
-                                    {c && c.questionCount > 0
-                                      ? c.questionCount
-                                      : '-'}
+                          <React.Fragment key={r.id}>
+                            {safeOutcomes.map((singleOut, oIdx) => {
+                              const isFirstOut = oIdx === 0;
+                              return (
+                                <tr key={`dos-spec-empty-${r.id}-${oIdx}`}>
+                                  {isFirstOut && (
+                                    <td
+                                      rowSpan={safeOutcomes.length}
+                                      className="border border-slate-800 p-1.5 text-center align-top"
+                                    >
+                                      {idx + 1}
+                                    </td>
+                                  )}
+                                  {isFirstOut && (
+                                    <td
+                                      rowSpan={safeOutcomes.length}
+                                      className="border border-slate-800 p-1.5 font-semibold align-top"
+                                    >
+                                      {r.chapterCode ? `${r.chapterCode}: ` : ''}
+                                      {r.topicTitle}
+                                    </td>
+                                  )}
+                                  {isFirstOut && (
+                                    <td
+                                      rowSpan={safeOutcomes.length}
+                                      className="border border-slate-800 p-1.5 align-top"
+                                    >
+                                      {r.knowledgeUnit}
+                                    </td>
+                                  )}
+                                  <td className="border border-slate-800 p-1.5">
+                                    {safeOutcomes.length > 1 ? '- ' : ''}
+                                    <MathTextRenderer text={singleOut} />
                                   </td>
-                                );
-                              })
-                            )}
-                            <td className="border border-slate-800 p-1.5 text-center font-bold">
-                              {rStat?.questionCount || 0}
-                            </td>
-                            <td className="border border-slate-800 p-1.5 text-center font-bold">
-                              {(rStat?.points || 0).toFixed(2)}
-                            </td>
-                          </tr>
+                                  {isFirstOut &&
+                                    FORMAT_GROUP_DEFINITIONS.map((fg) =>
+                                      LEVEL_COLUMN_DEFINITIONS.map((lv) => {
+                                        const c = activeGroups.includes(fg.code)
+                                          ? r.cells.find(
+                                              (cell) =>
+                                                cell.formatGroup === fg.code &&
+                                                cell.levelColumn === lv.code
+                                            )
+                                          : undefined;
+                                        return (
+                                          <td
+                                            key={`dos-spec-empty-${r.id}-${fg.code}-${lv.code}`}
+                                            rowSpan={safeOutcomes.length}
+                                            className="border border-slate-800 p-1 text-center font-mono"
+                                          >
+                                            {c && c.questionCount > 0
+                                              ? c.questionCount
+                                              : '-'}
+                                          </td>
+                                        );
+                                      })
+                                    )}
+                                  {isFirstOut && (
+                                    <td
+                                      rowSpan={safeOutcomes.length}
+                                      className="border border-slate-800 p-1.5 text-center font-bold"
+                                    >
+                                      {rStat?.questionCount || 0}
+                                    </td>
+                                  )}
+                                  {isFirstOut && (
+                                    <td
+                                      rowSpan={safeOutcomes.length}
+                                      className="border border-slate-800 p-1.5 text-center font-bold"
+                                    >
+                                      {(rStat?.points || 0).toFixed(2)}
+                                    </td>
+                                  )}
+                                </tr>
+                              );
+                            })}
+                          </React.Fragment>
                         );
                       }
 
+                      const specEntries = buildSingleOutcomeSpecificationRows(
+                        selectedLessons,
+                        examSubj
+                      );
+
                       return (
                         <React.Fragment key={r.id}>
-                          {selectedLessons.map((li, lIdx) => {
-                            const isFirst = lIdx === 0;
+                          {specEntries.map((entry, eIdx) => {
+                            const li = entry.item;
+                            const isFirstChapterRow = eIdx === 0;
                             const lessonCells = li.cells || [];
                             let lessonQuestions = 0;
                             let lessonPoints = 0;
-                            activeGroups.forEach((fg) => {
-                              LEVEL_COLUMN_DEFINITIONS.forEach((lv) => {
-                                const c = lessonCells.find(
-                                  (cell) =>
-                                    cell.formatGroup === fg &&
-                                    cell.levelColumn === lv.code
-                                );
-                                lessonQuestions += c?.questionCount || 0;
-                                lessonPoints = exactAdd(
-                                  lessonPoints,
-                                  c?.points || 0
-                                );
+                            if (!entry.isSubSplitLine) {
+                              activeGroups.forEach((fg) => {
+                                LEVEL_COLUMN_DEFINITIONS.forEach((lv) => {
+                                  const c = lessonCells.find(
+                                    (cell) =>
+                                      cell.formatGroup === fg &&
+                                      cell.levelColumn === lv.code
+                                  );
+                                  lessonQuestions += c?.questionCount || 0;
+                                  lessonPoints = exactAdd(
+                                    lessonPoints,
+                                    c?.points || 0
+                                  );
+                                });
                               });
-                            });
-                            const yccdCode =
-                              li.learningOutcomeCode || r.learningOutcomeCode;
-                            const yccdText =
-                              li.learningOutcomeText || r.learningOutcomeText;
+                            }
 
                             return (
-                              <tr key={`dos-spec-${r.id}-${li.id}`}>
-                                {isFirst && (
+                              <tr key={`dos-spec-${r.id}-${li.id}-${eIdx}`}>
+                                {isFirstChapterRow && (
                                   <td
-                                    rowSpan={selectedLessons.length}
+                                    rowSpan={specEntries.length}
                                     className="border border-slate-800 p-1.5 text-center align-top"
                                   >
                                     {idx + 1}
                                   </td>
                                 )}
-                                {isFirst && (
+                                {isFirstChapterRow && (
                                   <td
-                                    rowSpan={selectedLessons.length}
+                                    rowSpan={specEntries.length}
                                     className="border border-slate-800 p-1.5 font-semibold align-top"
                                   >
                                     {r.chapterCode ? `${r.chapterCode}: ` : ''}
                                     {r.topicTitle}
                                   </td>
                                 )}
+                                {entry.isFirstInLesson && (
+                                  <td
+                                    rowSpan={entry.lessonRowSpan}
+                                    className="border border-slate-800 p-1.5 align-top font-medium"
+                                  >
+                                    {entry.lessonName} ({entry.periodsCount}{' '}
+                                    tiết)
+                                  </td>
+                                )}
                                 <td className="border border-slate-800 p-1.5">
-                                  {li.lessonName} ({li.periodsCount} tiết)
-                                </td>
-                                <td className="border border-slate-800 p-1.5">
-                                  <span className="font-mono font-bold">
-                                    [{yccdCode}]
-                                  </span>{' '}
-                                  <MathTextRenderer text={yccdText} />
+                                  {entry.totalOutcomesInLesson > 1 ? '- ' : ''}
+                                  <MathTextRenderer text={entry.outcomeText} />
                                 </td>
                                 {FORMAT_GROUP_DEFINITIONS.map((fg) =>
                                   LEVEL_COLUMN_DEFINITIONS.map((lv) => {
-                                    const c = activeGroups.includes(fg.code)
-                                      ? lessonCells.find(
-                                          (cell) =>
-                                            cell.formatGroup === fg.code &&
-                                            cell.levelColumn === lv.code
-                                        )
-                                      : undefined;
+                                    const c =
+                                      !entry.isSubSplitLine &&
+                                      activeGroups.includes(fg.code)
+                                        ? lessonCells.find(
+                                            (cell) =>
+                                              cell.formatGroup === fg.code &&
+                                              cell.levelColumn === lv.code
+                                          )
+                                        : undefined;
                                     return (
                                       <td
-                                        key={`dos-spec-cell-${r.id}-${li.id}-${fg.code}-${lv.code}`}
+                                        key={`dos-spec-cell-${r.id}-${li.id}-${eIdx}-${fg.code}-${lv.code}`}
                                         className="border border-slate-800 p-1 text-center font-mono font-bold"
                                       >
                                         {c && c.questionCount > 0
@@ -2510,10 +2573,14 @@ export const DossierExportWorkspace: React.FC<DossierExportWorkspaceProps> = ({
                                   })
                                 )}
                                 <td className="border border-slate-800 p-1.5 text-center font-bold">
-                                  {lessonQuestions}
+                                  {!entry.isSubSplitLine
+                                    ? lessonQuestions
+                                    : '-'}
                                 </td>
                                 <td className="border border-slate-800 p-1.5 text-center font-bold">
-                                  {lessonPoints.toFixed(2)}
+                                  {!entry.isSubSplitLine
+                                    ? lessonPoints.toFixed(2)
+                                    : '-'}
                                 </td>
                               </tr>
                             );

@@ -58,6 +58,7 @@ interface TeacherPermissionManagerWorkspaceProps {
   initialSelectedTeacherId?: string;
   onQuickSwitchAccountSession?: (session: AuthenticatedUserSession) => void;
   onNavigateSection?: (section: MenuSectionId) => void;
+  onPermissionsUpdated?: () => void;
 }
 
 type LevelId = 'PRIMARY' | 'LOWER_SECONDARY';
@@ -96,7 +97,8 @@ export const TeacherPermissionManagerWorkspace: React.FC<TeacherPermissionManage
   schoolName,
   initialSelectedTeacherId,
   onQuickSwitchAccountSession,
-  onNavigateSection
+  onNavigateSection,
+  onPermissionsUpdated
 }) => {
   // Catalog & profiles state
   const [loading, setLoading] = useState<boolean>(true);
@@ -686,6 +688,7 @@ export const TeacherPermissionManagerWorkspace: React.FC<TeacherPermissionManage
       }
 
       await loadCatalogAndProfiles(selectedTeacherIdRef.current || selectedTeacherId);
+      onPermissionsUpdated?.();
       setStatusBanner({
         type: report.failureCount > 0 ? 'warning' : 'success',
         message: json.message || 'Đã thực thi phân quyền hàng loạt thành công.',
@@ -1113,6 +1116,7 @@ export const TeacherPermissionManagerWorkspace: React.FC<TeacherPermissionManage
 
       setRevocationModal(null);
       await loadCatalogAndProfiles(selectedTeacher.userId);
+      onPermissionsUpdated?.();
       setStatusBanner({
         type: 'success',
         message: json.message || 'Đã cập nhật phân quyền thành công cho giáo viên.',

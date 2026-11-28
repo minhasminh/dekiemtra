@@ -64,6 +64,7 @@ import {
   fetchSchoolBranding,
   loginWithServerRoleScenario,
   logoutCurrentSession,
+  resolveApiUrl,
   restoreAuthSession,
   selectWorkingRoleOrPolicy,
 } from './services/auth/authSessionService';
@@ -571,6 +572,8 @@ export default function App() {
 
   useEffect(() => {
     const uid = authSession?.user?.id || '';
+    const email = authSession?.user?.email || '';
+    const username = authSession?.user?.username || '';
     if (
       !uid ||
       [
@@ -588,8 +591,15 @@ export default function App() {
     let cancelled = false;
     (async () => {
       try {
+        const qs = new URLSearchParams();
+        if (email) qs.set('email', email);
+        if (username) qs.set('username', username);
         const res = await fetch(
-          `/api/security/teacher-permissions/${encodeURIComponent(uid)}`
+          resolveApiUrl(
+            `/api/security/teacher-permissions/${encodeURIComponent(uid)}${
+              qs.toString() ? `?${qs.toString()}` : ''
+            }`
+          )
         );
         if (!res.ok) {
           if (!cancelled) setActiveTeacherPermissionProfile(null);
@@ -606,16 +616,28 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [authSession?.user?.id, permRefreshTick]);
+  }, [authSession?.user?.id, authSession?.user?.email, authSession?.user?.username, permRefreshTick]);
+
+  const hasAdminRole = Boolean(
+    authSession?.user?.roles?.some((r) =>
+      ['SYSTEM_ADMIN', 'SCHOOL_ADMIN', 'SUPER_ADMIN'].includes(r)
+    )
+  );
+  const isActingAsAdmin =
+    hasAdminRole &&
+    (!authSession?.user?.activeRole ||
+      ['SYSTEM_ADMIN', 'SCHOOL_ADMIN', 'SUPER_ADMIN', 'PRINCIPAL'].includes(
+        authSession.user.activeRole
+      ));
 
   const isTeacherScopedActor = Boolean(
     enforceCrossModuleScopeLock &&
-      !authSession?.user?.roles?.some((r) =>
-        ['SYSTEM_ADMIN', 'SCHOOL_ADMIN', 'SUPER_ADMIN'].includes(r)
-      ) &&
+      !isActingAsAdmin &&
       ((activeTeacherPermissionProfile &&
-        activeTeacherPermissionProfile.normalizedRecords.length > 0) ||
-        (authSession?.user?.assignedSubjects && authSession.user.assignedSubjects.length > 0))
+        (activeTeacherPermissionProfile.normalizedRecords.length > 0 ||
+          activeTeacherPermissionProfile.subjectAllocations.length > 0)) ||
+        (authSession?.user?.assignedSubjects && authSession.user.assignedSubjects.length > 0) ||
+        (authSession?.user?.assignedGrades && authSession.user.assignedGrades.length > 0))
   );
 
   const doesComboMatchGrantedScope = (
@@ -639,10 +661,23 @@ export default function App() {
           Number(r.GradeId) === Number(gradeNum)
       );
     }
+    if (
+      activeTeacherPermissionProfile &&
+      activeTeacherPermissionProfile.subjectAllocations.length > 0
+    ) {
+      return activeTeacherPermissionProfile.subjectAllocations.some(
+        (a) =>
+          a.educationLevelId === normLevel &&
+          areSubjectNamesEquivalent(a.subjectName, subjectName) &&
+          a.grades.map(Number).includes(Number(gradeNum))
+      );
+    }
     const assignedSubjs = authSession?.user?.assignedSubjects || [];
     const assignedGrds = (authSession?.user?.assignedGrades || []).map(Number);
-    if (assignedSubjs.length > 0) {
-      const subjOk = assignedSubjs.some((s) => areSubjectNamesEquivalent(s, subjectName));
+    if (assignedSubjs.length > 0 || assignedGrds.length > 0) {
+      const subjOk =
+        assignedSubjs.length === 0 ||
+        assignedSubjs.some((s) => areSubjectNamesEquivalent(s, subjectName));
       const gradeOk = assignedGrds.length === 0 || assignedGrds.includes(Number(gradeNum));
       return subjOk && gradeOk;
     }
@@ -761,6 +796,36 @@ export default function App() {
     );
   }, [
     questions,
+    schoolAllowedGrades,
+    isTeacherScopedActor,
+    activeTeacherPermissionProfile,
+    authSession?.user?.assignedSubjects,
+    authSession?.user?.assignedGrades,
+  ]);
+
+  const scopedQuestionGroups = React.useMemo(() => {
+    const byLevel = questionGroups.filter(
+      (g) => g.levelId === 'ALL' || allowedGlobalLevels.includes(g.levelId)
+    );
+    if (!isTeacherScopedActor) return byLevel;
+    return byLevel.filter((g) => {
+      const targetGrades =
+        g.levelId === EducationLevelId.PRIMARY
+          ? schoolAllowedGrades.filter((gr) => gr >= 1 && gr <= 5)
+          : g.levelId === EducationLevelId.LOWER_SECONDARY
+          ? schoolAllowedGrades.filter((gr) => gr >= 6 && gr <= 9)
+          : schoolAllowedGrades;
+      return targetGrades.some((gr) =>
+        doesComboMatchGrantedScope(
+          gr <= 5 ? EducationLevelId.PRIMARY : EducationLevelId.LOWER_SECONDARY,
+          g.subject,
+          gr
+        )
+      );
+    });
+  }, [
+    questionGroups,
+    allowedGlobalLevels,
     schoolAllowedGrades,
     isTeacherScopedActor,
     activeTeacherPermissionProfile,
@@ -2633,7 +2698,7 @@ export default function App() {
           {activeMenu === 'questions' && (
             <QuestionBankWorkspace
               questions={scopedQuestions}
-              groups={questionGroups}
+              groups={scopedQuestionGroups}
               topics={scopedTopics}
               exams={scopedExams}
               sourceFilter={sourceFilter}
@@ -2660,6 +2725,11 @@ export default function App() {
               topics={scopedTopics}
               existingQuestions={scopedQuestions}
               globalLevelFilter={levelFilter}
+              teacherPermissionProfile={activeTeacherPermissionProfile}
+              enforceTeacherScope={isTeacherScopedActor}
+              schoolAllowedGrades={schoolAllowedGrades}
+              userAssignedSubjects={authSession?.user?.assignedSubjects}
+              userAssignedGrades={authSession?.user?.assignedGrades}
               onBulkAddQuestions={handleBulkAddQuestions}
               onAddGroup={handleAddQuestionGroup}
               onAssignToGroup={handleAssignQuestionsToGroup}
@@ -2868,6 +2938,7 @@ export default function App() {
                 );
               }}
               onNavigateSection={handleProtectedMenuNavigate}
+              onPermissionsUpdated={() => setPermRefreshTick((t) => t + 1)}
             />
           )}
 
