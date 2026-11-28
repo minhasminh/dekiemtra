@@ -1509,10 +1509,6 @@ export async function generateDocxBlobForDocument(
       const selectedLessons = (row.lessonItems || []).filter((li) => li.selected);
 
       if (selectedLessons.length === 0) {
-        const cleanRowYccd = cleanLearningOutcomeText(
-          row.learningOutcomeText,
-          row.knowledgeUnit
-        );
         const rowCells: TableCell[] = [
           createTableCell(`${idx + 1}`, template, {
             alignment: AlignmentType.CENTER,
@@ -1522,10 +1518,7 @@ export async function generateDocxBlobForDocument(
             template,
             { bold: true }
           ),
-          createTableCell(
-            `${row.knowledgeUnit || row.topicTitle}\n• YCCĐ: ${formatMathForOfficeDocument(cleanRowYccd)}`,
-            template
-          ),
+          createTableCell(`${row.knowledgeUnit || row.topicTitle}`, template),
         ];
 
         activeGroups.forEach((fg) => {
@@ -1564,20 +1557,61 @@ export async function generateDocxBlobForDocument(
         return;
       }
 
-      selectedLessons.forEach((li, lIdx) => {
+      const groupedLessonMap = new Map<
+        string,
+        {
+          lessonName: string;
+          periodsCount: number;
+          items: typeof selectedLessons;
+        }
+      >();
+      selectedLessons.forEach((li) => {
+        const cleanName = (li.lessonName || '').trim().replace(/\s+/g, ' ');
+        const key = (
+          cleanName ||
+          li.lessonId ||
+          li.id.replace(/__yccd-[^_]+$/, '')
+        ).toLowerCase();
+        const existing = groupedLessonMap.get(key);
+        if (!existing) {
+          groupedLessonMap.set(key, {
+            lessonName: cleanName || li.lessonName,
+            periodsCount: li.periodsCount || 1,
+            items: [li],
+          });
+        } else {
+          existing.items.push(li);
+          if ((li.periodsCount || 0) > existing.periodsCount) {
+            existing.periodsCount = li.periodsCount;
+          }
+        }
+      });
+      const groupedLessons = Array.from(groupedLessonMap.values());
+
+      groupedLessons.forEach((group, lIdx) => {
         const isFirst = lIdx === 0;
-        const lessonCells = li.cells || [];
         let lessonQuestions = 0;
         let lessonPoints = 0;
+        const cellTotals = new Map<string, { q: number; pts: number }>();
+
         activeGroups.forEach((fg) => {
           MATRIX_LEVEL_COLUMNS.forEach((lv) => {
-            const c = lessonCells.find(
-              (cell) => cell.formatGroup === fg && cell.levelColumn === lv.code
-            );
-            lessonQuestions += c?.questionCount || 0;
-            lessonPoints = exactAdd(lessonPoints, c?.points || 0);
+            let q = 0;
+            let pts = 0;
+            group.items.forEach((li) => {
+              const c = (li.cells || []).find(
+                (cell) => cell.formatGroup === fg && cell.levelColumn === lv.code
+              );
+              q += c?.questionCount || 0;
+              pts = exactAdd(pts, c?.points || 0);
+            });
+            pts = exactRound2(pts);
+            cellTotals.set(`${fg}__${lv.code}`, { q, pts });
+            lessonQuestions += q;
+            lessonPoints = exactAdd(lessonPoints, pts);
           });
         });
+        lessonPoints = exactRound2(lessonPoints);
         const lessonPct =
           calcSummary.totalPoints > 0
             ? exactRound2((lessonPoints / calcSummary.totalPoints) * 100)
@@ -1588,38 +1622,28 @@ export async function generateDocxBlobForDocument(
           rowCells.push(
             createTableCell(`${idx + 1}`, template, {
               alignment: AlignmentType.CENTER,
-              rowSpan: selectedLessons.length,
+              rowSpan: groupedLessons.length,
             }),
             createTableCell(
               `${row.chapterCode ? `${row.chapterCode}: ` : ''}${row.topicTitle}`,
               template,
-              { bold: true, rowSpan: selectedLessons.length }
+              { bold: true, rowSpan: groupedLessons.length }
             )
           );
         }
-        const cleanLiYccd = cleanLearningOutcomeText(
-          li.learningOutcomeText || row.learningOutcomeText,
-          li.lessonName
-        );
-        const outcomeBadge =
-          (li.totalOutcomesInLesson || 1) > 1
-            ? ` (YCCĐ ${li.outcomeIndex || 1}/${li.totalOutcomesInLesson})`
-            : '';
         rowCells.push(
           createTableCell(
-            `${li.lessonName} (${li.periodsCount} tiết)${outcomeBadge}\n• YCCĐ: ${formatMathForOfficeDocument(cleanLiYccd)}`,
+            `${group.lessonName} (${group.periodsCount} tiết)`,
             template
           )
         );
 
         activeGroups.forEach((fg) => {
           MATRIX_LEVEL_COLUMNS.forEach((lv) => {
-            const cell = lessonCells.find(
-              (c) => c.formatGroup === fg && c.levelColumn === lv.code
-            );
+            const ct = cellTotals.get(`${fg}__${lv.code}`);
             const text =
-              cell && (cell.questionCount > 0 || cell.points > 0)
-                ? `${cell.questionCount} câu\n(${cell.points.toFixed(2)}đ)`
+              ct && (ct.q > 0 || ct.pts > 0)
+                ? `${ct.q} câu\n(${ct.pts.toFixed(2)}đ)`
                 : '-';
             rowCells.push(
               createTableCell(text, template, {
@@ -1899,7 +1923,7 @@ export async function generateDocxBlobForDocument(
         });
 
         const yccdText = cleanLearningOutcomeText(
-          li.learningOutcomeText || row.learningOutcomeText,
+          li.learningOutcomeText,
           li.lessonName
         );
         const outcomeBadge =
@@ -3423,41 +3447,68 @@ export function generateXlsxBlobForDocument(
         return;
       }
 
+      const groupedLessonMap = new Map<
+        string,
+        {
+          lessonName: string;
+          periodsCount: number;
+          items: typeof selectedLessons;
+        }
+      >();
       selectedLessons.forEach((li) => {
-        const lessonCells = li.cells || [];
+        const cleanName = (li.lessonName || '').trim().replace(/\s+/g, ' ');
+        const key = (
+          cleanName ||
+          li.lessonId ||
+          li.id.replace(/__yccd-[^_]+$/, '')
+        ).toLowerCase();
+        const existing = groupedLessonMap.get(key);
+        if (!existing) {
+          groupedLessonMap.set(key, {
+            lessonName: cleanName || li.lessonName,
+            periodsCount: li.periodsCount || 1,
+            items: [li],
+          });
+        } else {
+          existing.items.push(li);
+          if ((li.periodsCount || 0) > existing.periodsCount) {
+            existing.periodsCount = li.periodsCount;
+          }
+        }
+      });
+
+      Array.from(groupedLessonMap.values()).forEach((group) => {
         let lessonQuestions = 0;
         let lessonPoints = 0;
+        const dataRow: (string | number)[] = [
+          idx + 1,
+          `${r.chapterCode ? `${r.chapterCode}: ` : ''}${r.topicTitle}`,
+          `${group.lessonName} (${group.periodsCount} tiết)`,
+        ];
         activeGroups.forEach((fg) => {
           MATRIX_LEVEL_COLUMNS.forEach((lv) => {
-            const c = lessonCells.find(
-              (cell) => cell.formatGroup === fg && cell.levelColumn === lv.code
+            let q = 0;
+            let pts = 0;
+            group.items.forEach((li) => {
+              const c = (li.cells || []).find(
+                (cell) => cell.formatGroup === fg && cell.levelColumn === lv.code
+              );
+              q += c?.questionCount || 0;
+              pts = exactAdd(pts, c?.points || 0);
+            });
+            pts = exactRound2(pts);
+            lessonQuestions += q;
+            lessonPoints = exactAdd(lessonPoints, pts);
+            dataRow.push(
+              q > 0 || pts > 0 ? `${q} câu (${pts.toFixed(2)}đ)` : 0
             );
-            lessonQuestions += c?.questionCount || 0;
-            lessonPoints = exactAdd(lessonPoints, c?.points || 0);
           });
         });
+        lessonPoints = exactRound2(lessonPoints);
         const lessonPct =
           calcSummary.totalPoints > 0
             ? exactRound2((lessonPoints / calcSummary.totalPoints) * 100)
             : 0;
-
-        const dataRow: (string | number)[] = [
-          idx + 1,
-          `${r.chapterCode ? `${r.chapterCode}: ` : ''}${r.topicTitle}`,
-          `${li.lessonName} (${li.periodsCount} tiết)`,
-        ];
-        activeGroups.forEach((fg) => {
-          MATRIX_LEVEL_COLUMNS.forEach((lv) => {
-            const c = lessonCells.find(
-              (cell) => cell.formatGroup === fg && cell.levelColumn === lv.code
-            );
-            dataRow.push(
-              c && (c.questionCount > 0 || c.points > 0)
-                ? `${c.questionCount} câu (${c.points.toFixed(2)}đ)`
-                : 0
-            );
-          });
-        });
         dataRow.push(
           lessonQuestions,
           lessonPoints,
@@ -3579,7 +3630,10 @@ export function generateXlsxBlobForDocument(
           });
         });
         const yccdCode = li.learningOutcomeCode || r.learningOutcomeCode;
-        const yccdText = li.learningOutcomeText || r.learningOutcomeText;
+        const yccdText = cleanLearningOutcomeText(
+          li.learningOutcomeText,
+          li.lessonName
+        );
 
         const dataRow: (string | number)[] = [
           idx + 1,

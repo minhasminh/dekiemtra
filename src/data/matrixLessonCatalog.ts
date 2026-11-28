@@ -17,8 +17,26 @@ export interface SelectableMatrixLesson {
 }
 
 /**
+ * Chỉ cắt bỏ hậu tố (Định hướng NLS/AI, Lồng ghép BĐKH/GDQP-AN...) khi phần YCCĐ cốt lõi phía trước đủ nội dung
+ * (tránh làm trống các bài Tiểu học chỉ ghi chú nội dung tích hợp trong adjustedContent).
+ */
+function stripTrailingBlockIfCoreExists(text: string, regex: RegExp): string {
+  const match = regex.exec(text);
+  if (!match || match.index === undefined) return text;
+  const before = text
+    .slice(0, match.index)
+    .replace(/\b(?:YCCĐ|Yêu\s+cầu\s+cần\s+đạt)\s*:\s*/gi, '')
+    .trim();
+  if (before.length >= 12) {
+    return text.slice(0, match.index).trim();
+  }
+  return text;
+}
+
+/**
  * Lược bỏ triệt để các ký hiệu viết tắt Năng lực số (NLS), Trí tuệ nhân tạo (AI),
- * ghi chú tuần/tiết và ghi chú kiểm tra định kì để Yêu cầu cần đạt ngắn gọn, dễ nhìn.
+ * ghi chú tuần/tiết, ghi chú lồng ghép/định hướng của bài khác và ghi chú kiểm tra định kì
+ * để Yêu cầu cần đạt ngắn gọn, chính xác đúng bài học.
  */
 export function cleanLearningOutcomeText(
   rawText: string,
@@ -33,24 +51,50 @@ export function cleanLearningOutcomeText(
     ''
   );
 
-  // 2. Cắt bỏ hoàn toàn khối "Định hướng phát triển NLS..." / "Phát triển NLS..." ở cuối đoạn
+  // 2. Cắt bỏ hoàn toàn các khối đuôi "Định hướng...", "Phát triển NLS/AI...", "Lồng ghép...", "Tích hợp..."
+  // khi phía trước đã có nội dung YCCĐ môn học cốt lõi.
+  text = stripTrailingBlockIfCoreExists(
+    text,
+    /(?:[.;\n]|^)\s*Định\s+hướng(?:\s+phát\s+triển)?(?:\s*(?:NLS|AI|năng\s+lực\s+số|Lồng\s+ghép|Tích\s+hợp|BĐKH|PCTT|GDQP(?:-?AN|&AN)?|QPAN|STEM|[&/–-]|và))*\s*:[\s\S]*$/i
+  );
+  text = stripTrailingBlockIfCoreExists(
+    text,
+    /(?:[.;\n]|^)\s*Lồng\s+ghép(?:\s*(?:&|và)\s*Định\s+hướng)?(?:\s*(?:nội\s+dung|GD\s*QP(?:\s*(?:&|và|-)\s*AN)?|QPAN|ANQP|NLS|AI|năng\s+lực\s+số|BĐKH|PCTT|GDĐP|BVMT|QCN|ATGT|ĐĐLS|KNS|STEM|[&/–-]|và))*\s*:[\s\S]*$/i
+  );
+  text = stripTrailingBlockIfCoreExists(
+    text,
+    /(?:[.;\n]|^)\s*(?:Định\s+hướng\s+phát\s+triển|Phát\s+triển)\s+(?:NLS|năng\s+lực\s+số|AI\b)[\s\S]*$/i
+  );
+  text = stripTrailingBlockIfCoreExists(
+    text,
+    /(?:[.;\n]|^)\s*NLS\s*[-–&/]\s*AI\s*:[\s\S]*$/i
+  );
+  text = stripTrailingBlockIfCoreExists(
+    text,
+    /(?:[.;\n])\s*(?:Lồng\s+ghép|Tích\s+hợp)\s+(?:NLS|AI|năng\s+lực\s+số|trí\s+tuệ\s+nhân\s+tạo|QCN|GD\s+Quyền|BVMT|ATGT|QPAN|ANQP|GD\s*QP(?:\s*(?:&|và|-)\s*AN)?|BĐKH|PCTT|ĐĐLS|KNS|STEM|GDĐP|GDSK|TTHCM|nội\s+dung\s+GD)\b[\s\S]*$/i
+  );
+
+  // 2b. Loại bỏ triệt để các mệnh đề ghi chú tích hợp chéo bài (VD: "AI B2 tại Bài 2...", "BĐKH tại Bài 3...", "Bài 2 tích hợp BĐKH & AI...")
   text = text.replace(
-    /(?:[.;\n]|^)\s*(?:Định hướng\s+phát\s+triển|Phát\s+triển)\s+(?:NLS|năng\s+lực\s+số|AI\b)[\s\S]*$/i,
+    /(?:^|[.;\n])\s*(?:AI\s+(?:NL[a-d]\b)?\s*(?:\([^)]*\))?\s*(?:[A-D]\d+(?:\.\d+)?)?\s*(?:tại|ở)\s+(?:Bài|Chủ\s+đề|Unit)\s+[^.;\n]*)/gi,
     ''
   );
   text = text.replace(
-    /(?:[.;\n]|^)\s*NLS\s*[-–&/]\s*AI\s*:[\s\S]*$/i,
+    /(?:^|[.;\n])\s*(?:BĐKH|GD\s*QP[-&]?AN|QPAN|Chủ\s+đề\s+STEM)\s*(?:tại|ở)\s+(?:Bài|Chủ\s+đề|Unit)\s+[^.;\n]*/gi,
+    ''
+  );
+  text = text.replace(
+    /(?:^|[.;\n])\s*(?:Bài|Chủ\s+đề)\s+\d+[^.;\n]*\btích\s+hợp\s+(?:BĐKH|AI|NLS|GD\s*QP[-&]?AN|QPAN|PCTT)[^.;\n]*/gi,
     ''
   );
 
   // 3. Xử lý các dòng gạch đầu dòng "- Tích hợp NLS ...:" / "- Tích hợp AI ...:" ở cấp Tiểu học / THCS:
-  // Loại bỏ hoàn toàn dòng chỉ chứa mã hoặc lược bỏ phần tiền tố "Tích hợp NLS/AI ...:" giữ lại nội dung môn học
   text = text.replace(
     /(?:^|\n)\s*[-•+]?\s*(?:Tích\s+hợp|Lồng\s+ghép)\s+(?:NLS|AI|năng\s+lực\s+số|trí\s+tuệ\s+nhân\s+tạo)[^:\n]*:\s*/gi,
     '\n'
   );
   text = text.replace(
-    /(?:^|\n)\s*[-•+]?\s*(?:Tích\s+hợp|Lồng\s+ghép)\s+(?:QCN|BVMT|ATGT|QPAN|ANQP|BĐKH(?:\s*&\s*PCTT)?|ĐĐLS|KNS|STEM|GDĐP|GDSK|TTHCM)[^:\n]*:\s*/gi,
+    /(?:^|\n)\s*[-•+]?\s*(?:Tích\s+hợp|Lồng\s+ghép)\s+(?:QCN|BVMT|ATGT|QPAN|ANQP|GD\s*QP[-&]?AN|BĐKH(?:\s*[&–-]\s*PCTT)?|ĐĐLS|KNS|STEM|GDĐP|GDSK|TTHCM)[^:\n]*:\s*/gi,
     '\n'
   );
   text = text.replace(
@@ -82,21 +126,30 @@ export function cleanLearningOutcomeText(
 
   // 6. Loại bỏ ghi chú "(Bài 1)", "(Bài 2, 3)" còn sót lại sau khi xóa mã NLS/AI
   text = text.replace(
-    /\(\s*(?:Bài(?:\s+tập\s+cuối\s+chương)?|Unit|Chủ\s+đề|Tiết)\s+[^)]*\)/gi,
+    /\(\s*(?:Bài(?:\s+tập\s+cuối\s+chương)?|Unit|Chủ\s+đề|Tiết(?:\s+PPCT)?)\s+[^)]*\)/gi,
     ''
   );
 
-  // 7. Loại bỏ ghi chú "Kiểm tra giữa/cuối học kì ... (90 phút)"
+  // 7. Loại bỏ ghi chú "Kiểm tra giữa/cuối học kì ... (90 phút / Tiết ...)"
   text = text.replace(
-    /(?:[.;]\s*|\s+)(?:Ôn\s+tập\s*(?:&|và|,)?\s*)?Kiểm\s+tra\s+(?:giữa|cuối|định\s+kì)\s*(?:học\s*)?(?:kì|HK)\s*[I12V]*\s*(?:\(\d+\s*phút\))?\.?/gi,
+    /(?:^|[.;\n]\s*|\s+)(?:Ôn\s+tập\s*(?:&|và|,)?\s*)?Kiểm\s+tra\s+(?:giữa|cuối|định\s+k[ìy])\s*(?:học\s*)?(?:k[ìy]|HK)?\s*[I12V]*\s*(?:\([^)]*\))?\.?/gi,
+    ''
+  );
+
+  // 7b. Loại bỏ các nhãn rỗng còn sót lại (VD: "Định hướng & BĐKH:", "Tích hợp :", "Lồng ghép :")
+  text = text.replace(
+    /(?:^|[.;\n])\s*(?:Định\s+hướng|Tích\s+hợp|Lồng\s+ghép)(?:\s*(?:&|và|-|–)\s*(?:BĐKH|AI|NLS|Lồng\s+ghép|PCTT|GDĐP|BVMT))*\s*:?\s*(?=[.;\n]|$)/gi,
     ''
   );
 
   // 8. Làm sạch dấu câu thừa sau khi lược bỏ mã
   text = text
-    .replace(/\s*[,;&]+\s*(?=[.;\n]|$)/g, '')
-    .replace(/(?:^|\n)\s*[-•+,;:]+\s*/g, '\n')
+    .replace(/\s*[,;&:]+\s*(?=[.;\n]|$)/g, '')
+    .replace(/(?:^|\n)\s*[-•+,;:.\s]*(?=[A-ZĐÁÀẢÃẠĂẮẰẲẴẶÂẤẦẨẪẬÉÈẺẼẸÊẾỀỂỄỆÍÌỈĨỊÓÒỎÕỌÔỐỒỔỖỘƠỚỜỞỠỢÚÙỦŨỤƯỨỪỬỮỰÝỲỶỸỴa-zđ0-9])/g, (m) =>
+      m.startsWith('\n') ? '\n' : ''
+    )
     .replace(/[ \t]{2,}/g, ' ')
+    .replace(/\n{2,}/g, '\n')
     .trim();
 
   if (!text && lessonName) {
@@ -1023,6 +1076,75 @@ export function splitCombinedChapterTitle(
 }
 
 /**
+ * Tách chuỗi theo dấu `;` hoặc `& <Tiền tố bài>` nhưng KHÔNG cắt bên trong dấu ngoặc đơn `(...)` / ngoặc vuông `[...]`.
+ */
+function splitTopLevelByDelimiter(
+  str: string,
+  allowAmpersandBeforeLesson = true
+): string[] {
+  const parts: string[] = [];
+  let current = '';
+  let parenDepth = 0;
+  let bracketDepth = 0;
+
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (ch === '(') {
+      parenDepth++;
+      current += ch;
+      continue;
+    }
+    if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      current += ch;
+      continue;
+    }
+    if (ch === '[') {
+      bracketDepth++;
+      current += ch;
+      continue;
+    }
+    if (ch === ']') {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      current += ch;
+      continue;
+    }
+
+    if (parenDepth === 0 && bracketDepth === 0) {
+      if (ch === ';') {
+        const trimmedPart = current.trim();
+        if (trimmedPart) parts.push(trimmedPart);
+        current = '';
+        continue;
+      }
+      if (
+        allowAmpersandBeforeLesson &&
+        ch === '&' &&
+        i > 0 &&
+        /\s/.test(str[i - 1])
+      ) {
+        const afterAmp = str.slice(i + 1).trimStart();
+        if (
+          /^(?:Chương|Chủ\s+đề|Bài|Unit|Ôn\s+tập|Kiểm\s+tra|Thực\s+hành|Luyện\s+tập|Bài\s+tập\s+cuối\s+chương)(?:\s|[.:\-–(,]|$)/i.test(
+            afterAmp
+          )
+        ) {
+          const trimmedPart = current.trim();
+          if (trimmedPart) parts.push(trimmedPart);
+          current = '';
+          continue;
+        }
+      }
+    }
+    current += ch;
+  }
+
+  const last = current.trim();
+  if (last) parts.push(last);
+  return parts;
+}
+
+/**
  * Tách chuỗi gộp nhiều bài học (VD: "Bài 1. Thiết bị vào - ra (1 tiết); Bài 2. Phần mềm máy tính (2 tiết)")
  * thành từng bài học riêng lẻ kèm số tiết của từng bài.
  */
@@ -1033,26 +1155,51 @@ function splitLessonStringIntoIndividualLessons(
   const trimmed = (rawLessonsBody || '').trim();
   if (!trimmed) return [];
 
-  const rawSegments = trimmed
-    .split(
-      /\s*;\s*|\s+&\s+(?=(?:Bài|Unit|Chủ đề|Ôn tập|Kiểm tra|Thực hành)(?:\s|[.:\-–(]|$))/i
-    )
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const rawSegments = splitTopLevelByDelimiter(trimmed, true);
 
   const parsedSegments = rawSegments.map((seg) => {
-    // Bắt số tiết ở cuối câu dạng "(2 tiết)", "(2t)", "- 2 tiết"
+    // Bỏ hậu tố "+ KIỂM TRA CUỐI KÌ I..." dính liền vào tên bài (VD: Mĩ thuật 6-9)
+    // và xử lý gọn cụm "Ôn tập & Kiểm tra..." mà KHÔNG làm mất dấu đóng ngoặc `)` của tên bài (VD: HĐTN 6-9)
+    let cleanedSeg = seg
+      .replace(
+        /\s*\+\s*(?:Ôn\s+tập\s*(?:&|và|,)?\s*)?Kiểm\s+tra\s+(?:giữa|cuối|định\s+k[ìy])[^()]*?(?=\s*\(|$)/gi,
+        ''
+      )
+      .replace(
+        /(?:[;,]\s*)?Ôn\s+tập\s*&\s*Kiểm\s+tra\s+(?:giữa|cuối|định\s+k[ìy])[^)]*(?=\))/gi,
+        ''
+      )
+      .replace(
+        /\s*&\s*(?:Ôn\s+tập\s*(?:,|&|và)?\s*)?Kiểm\s+tra\s+(?:giữa|cuối|định\s+k[ìy])[^()]*$/gi,
+        ''
+      )
+      .trim();
+
+    // Bảo toàn cân bằng ngoặc đơn nếu chuỗi nguồn thiếu dấu đóng ngoặc ở cuối
+    const openParens = (cleanedSeg.match(/\(/g) || []).length;
+    const closeParens = (cleanedSeg.match(/\)/g) || []).length;
+    if (openParens > closeParens) {
+      cleanedSeg = `${cleanedSeg.replace(/[,;\s]+$/, '')}${')'.repeat(openParens - closeParens)}`;
+    }
+
+    // Bắt số tiết ở cuối câu dạng "(2 tiết)", "(2 tiết, PPCT 5–6)", "(2t)", "- 2 tiết"
     const periodMatch =
-      seg.match(/\(\s*(\d+)\s*(?:tiết|t)(?:\s|[^)]*)\)\s*$/i) ||
-      seg.match(/[-–]\s*(\d+)\s*(?:tiết|t)\s*\)\s*$/i) ||
-      seg.match(/[-–]\s*(\d+)\s*(?:tiết|t)\s*$/i);
+      cleanedSeg.match(/\(\s*(\d+)\s*(?:tiết|t)(?:\s|,|[^)]*)\)\s*$/i) ||
+      cleanedSeg.match(/[-–]\s*(\d+)\s*(?:tiết|t)\s*\)\s*$/i) ||
+      cleanedSeg.match(/[-–]\s*(\d+)\s*(?:tiết|t)\s*$/i);
 
     const parsedPeriods = periodMatch ? parseInt(periodMatch[1], 10) : 0;
 
-    let cleanLessonName = seg
-      .replace(/\s*\(\s*\d+\s*(?:tiết|t)(?:\s|[^)]*)\)\s*$/i, '')
+    let cleanLessonName = cleanedSeg
+      .replace(/\s*\(\s*\d+\s*(?:tiết|t)(?:\s|,|[^)]*)\)\s*$/i, '')
       .replace(/\s*[-–]\s*\d+\s*(?:tiết|t)\s*$/i, '')
       .trim();
+
+    // Nếu đoạn con bắt đầu bằng "Chương IV: Bài 10..." hoặc "Chủ đề 5: Bài 9..." -> rút gọn về tên Bài
+    cleanLessonName = cleanLessonName.replace(
+      /^(?:Chương|Chủ\s+đề)\s+[IVXLCDM0-9A-Za-z]+\s*(?:\([^)]*\))?\s*:\s*(?=Bài\s+\d+)/i,
+      ''
+    );
 
     // Nếu kết thúc bằng "(Bài X - Y tiết)" -> giữ "(Bài X)"
     cleanLessonName = cleanLessonName.replace(
@@ -1061,9 +1208,9 @@ function splitLessonStringIntoIndividualLessons(
     );
 
     const isExamOnly =
-      /^(?:Ôn tập\s*(?:&|và|,)?\s*)?Kiểm tra\s+(?:giữa|cuối|định kì)/i.test(
+      /^(?:Ôn\s+tập\s*(?:&|và|,)?\s*)?Kiểm\s+tra\s+(?:giữa|cuối|định\s+k[ìy])/i.test(
         cleanLessonName
-      ) || /^Ôn tập\s+(?:giữa|cuối)\s+(?:kì|học kì)/i.test(cleanLessonName);
+      ) || /^Ôn\s+tập\s+(?:giữa|cuối)\s+(?:k[ìy]|học\s+k[ìy])/i.test(cleanLessonName);
 
     return {
       lessonName: cleanLessonName,
@@ -1073,7 +1220,9 @@ function splitLessonStringIntoIndividualLessons(
   });
 
   // Lọc bỏ các mục chỉ là Kiểm tra giữa kì / cuối kì nếu trong Chủ đề đã có bài học thực sự
-  const nonExamSegments = parsedSegments.filter((s) => !s.isExamOnly);
+  const nonExamSegments = parsedSegments.filter(
+    (s) => !s.isExamOnly && s.lessonName.length > 0
+  );
   const examPeriods = parsedSegments
     .filter((s) => s.isExamOnly)
     .reduce((sum, s) => sum + (s.periodsCount || 1), 0);
@@ -1106,6 +1255,588 @@ function splitLessonStringIntoIndividualLessons(
     lessonName: s.lessonName,
     periodsCount: s.periodsCount > 0 ? s.periodsCount : defaultPerUnknown,
   }));
+}
+
+// ============================================================================
+// BỘ ÁNH XẠ NGỮ NGHĨA MỆNH ĐỀ YCCĐ <-> BÀI HỌC (CHỐNG LỆCH BÀI / DỒN NHÓM)
+// ============================================================================
+
+const MATCH_STOPWORDS = new Set([
+  'và', 'của', 'các', 'một', 'số', 'về', 'trong', 'với', 'cho', 'từ', 'đến',
+  'ở', 'tại', 'theo', 'bằng', 'qua', 'khi', 'để', 'là', 'có', 'được', 'những',
+  'cách', 'sự', 'quá', 'trình', 'khái', 'quát', 'giới', 'thiệu', 'tìm', 'hiểu',
+  'thực', 'hành', 'dự', 'án', 'bài', 'học', 'tập', 'chương', 'chủ', 'đề', 'mở',
+  'đầu', 'thế', 'kỉ', 'kỷ', 'năm', 'thời', 'kì', 'kỳ', 'tổng', 'hợp', 'cơ',
+  'bản', 'chung', 'mới', 'nhất', 'hai', 'ba', 'bốn', 'cuối', 'nửa', 'sau',
+  'trước', 'tiếp', 'luyện', 'ôn', 'kiểm', 'tra', 'tính', 'chất', 'nhận', 'biết',
+  'nêu', 'trình', 'bày', 'mô', 'tả', 'giải', 'thích', 'vận', 'dụng', 'phân',
+  'biệt', 'sử', 'dạng', 'loại', 'hình', 'thành', 'phát', 'triển', 'vai', 'trò',
+  'ảnh', 'hưởng', 'ý', 'nghĩa', 'nguyên', 'nhân', 'kết', 'quả', 'đặc', 'điểm',
+  'nội', 'dung', 'kiến', 'thức', 'kĩ', 'kỹ', 'năng', 'thông', 'thường', 'hay',
+  'hoặc', 'giữa', 'như', 'trên', 'dưới', 'vào', 'ra', 'đi', 'lại', 'làm', 'quen',
+  'hoàn', 'thiện', 'định', 'dạng',
+  'i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x',
+  'xi', 'xii', 'xiii', 'xiv', 'xv', 'xvi', 'xvii', 'xviii', 'xix', 'xx', 'xxi',
+]);
+
+const DOMAIN_SYNONYMS: Array<[string, string[]]> = [
+  ['tư bản chủ nghĩa', ['cntb']],
+  ['chủ nghĩa xã hội', ['cnxh']],
+  ['phương trình hóa học', ['pthh']],
+  ['công thức hóa học', ['cthh']],
+  ['bất phương trình', ['bpt']],
+  ['hệ phương trình', ['hpt']],
+  ['hằng đẳng thức', ['hđt']],
+  ['chiến tranh thế giới', ['cttg']],
+  ['nồng độ', ['c%', 'cm']],
+  ['mol', ['đkc', 'khối lượng mol', 'thể tích mol']],
+  ['mạng thông tin toàn cầu', ['www', 'website', 'trình duyệt']],
+  ['thư điện tử', ['email']],
+  ['trình chiếu', ['slide']],
+  ['bảng tính', ['excel', 'trang tính', 'sổ tính']],
+  ['văn bản', ['word', 'soạn thảo']],
+  ['trung quốc', ['tần thủy hoàng', 'nhà đường', 'minh - thanh', 'minh thanh']],
+  ['tây sơn', ['nguyễn huệ', 'quang trung']],
+  ['ấn độ', ['gupta', 'đê-li', 'mô-gôn']],
+  ['châu âu và nước mỹ', ['đại suy thoái', 'phát xít', '1929']],
+  ['hệ số góc', ['đường thẳng song song', 'đường thẳng cắt nhau']],
+  ['xác suất thực nghiệm', ['phép thử', 'biến cố']],
+  ['phương trình quy về phương trình bậc nhất', ['phương trình tích', 'phương trình chứa ẩn ở mẫu']],
+  ['bất đẳng thức', ['tính chất bất đẳng thức']],
+];
+
+function normalizeVietnameseForMatching(raw: string): string {
+  return (raw || '')
+    .toLowerCase()
+    .replace(/\bhoá\b/g, 'hóa')
+    .replace(/\btoá\b/g, 'tóa')
+    .replace(/\bthuỷ\b/g, 'thủy')
+    .replace(/\blí\b/g, 'lý')
+    .replace(/\bkĩ\b/g, 'kỹ')
+    .replace(/\bmĩ\b/g, 'mỹ')
+    .replace(/\bkỉ\b/g, 'kỷ')
+    .replace(/\bkì\b/g, 'kỳ')
+    .replace(/[^\p{L}\p{N}%]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeLessonTitleForExactMatch(raw: string): string {
+  return normalizeVietnameseForMatching(
+    (raw || '')
+      .replace(/\s*\(\s*\d+\s*(?:tiết|t)[^)]*\)\s*/gi, ' ')
+      .replace(/\s*\[\s*chủ\s+đề\s+stem\s*\]\s*/gi, ' ')
+      .replace(/\s*\(\s*t\d+(?:[-–]t?\d+)?\s*\)\s*/gi, ' ')
+  );
+}
+
+function isReviewOrSummaryLesson(lessonName: string): boolean {
+  const s = (lessonName || '').trim();
+  return /^(?:Ôn\s+tập|Bài\s+tập\s+cuối\s+chương|Luyện\s+tập\s+chung|Tổng\s+kết\s+chương|Kiểm\s+tra)/i.test(
+    s
+  );
+}
+
+function extractCleanCoreLessonTitle(lessonName: string): string {
+  let core = (lessonName || '').trim();
+  core = core.replace(
+    /^(?:(?:Phân\s+môn\s+[^:–-]+\s*[-–:]\s*)?(?:Chương|Chủ\s+đề|Phần|Mạch)\s+[IVXLCDM0-9A-Za-z]+\s*(?:\([^)]*\))?\s*[:.–-]\s*)?(?:Bài|Unit|Chủ\s+đề(?:\s+chung)?|Tiết|Phần)\s*\d*[a-zA-Z]?\s*[.:\-–]\s*/i,
+    ''
+  );
+  core = core
+    .replace(/\s*\[\s*Chủ\s+đề\s+STEM\s*\]\s*/gi, ' ')
+    .replace(/\s*\(\s*t\d+(?:[-–]t?\d+)?\s*\)\s*/gi, ' ')
+    .replace(/\s*\(\s*tiếp(?:\s+theo)?\s*\)\s*/gi, ' ')
+    .replace(/\s*\(\s*\d+\s*(?:tiết|t)[^)]*\)\s*/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return core || lessonName.trim();
+}
+
+interface LessonMatchProfile {
+  lessonIdx: number;
+  lessonName: string;
+  coreTitle: string;
+  normalizedCoreTitle: string;
+  lessonNumber: number | null;
+  unigrams: string[];
+  bigrams: string[];
+  synonyms: string[];
+}
+
+function buildLessonMatchProfile(
+  lessonName: string,
+  lessonIdx: number
+): LessonMatchProfile {
+  const numMatch = lessonName.match(/\b(?:Bài|Unit)\s+(\d+)\b/i);
+  const lessonNumber = numMatch ? parseInt(numMatch[1], 10) : null;
+  const coreTitle = extractCleanCoreLessonTitle(lessonName);
+  const normalizedCoreTitle = normalizeVietnameseForMatching(coreTitle);
+
+  const allWords = normalizedCoreTitle.split(' ').filter((w) => w.length >= 1);
+  const rawWords = allWords.filter((w) => w.length >= 2);
+  const unigrams = Array.from(
+    new Set(rawWords.filter((w) => !MATCH_STOPWORDS.has(w)))
+  );
+
+  const bigrams: string[] = [];
+  for (let i = 0; i < allWords.length - 1; i++) {
+    const w1 = allWords[i];
+    const w2 = allWords[i + 1];
+    if (MATCH_STOPWORDS.has(w1) && MATCH_STOPWORDS.has(w2)) continue;
+    bigrams.push(`${w1} ${w2}`);
+  }
+
+  const synonyms: string[] = [];
+  for (const [key, alts] of DOMAIN_SYNONYMS) {
+    const normKey = normalizeVietnameseForMatching(key);
+    if (normalizedCoreTitle.includes(normKey)) {
+      synonyms.push(...alts.map((a) => normalizeVietnameseForMatching(a)));
+    }
+  }
+
+  return {
+    lessonIdx,
+    lessonName,
+    coreTitle,
+    normalizedCoreTitle,
+    lessonNumber,
+    unigrams,
+    bigrams: Array.from(new Set(bigrams)),
+    synonyms: Array.from(new Set(synonyms)),
+  };
+}
+
+function scoreClauseAgainstProfile(
+  clauseRaw: string,
+  profile: LessonMatchProfile,
+  unigramDf: Map<string, number>,
+  bigramDf: Map<string, number>
+): number {
+  const normClause = normalizeVietnameseForMatching(clauseRaw);
+  if (!normClause) return 0;
+
+  // Kiểm tra tham chiếu đích danh "Bài X" trong mệnh đề
+  const explicitBaiMatches = Array.from(
+    clauseRaw.matchAll(/\bBài\s+(\d+)\b/gi)
+  ).map((m) => parseInt(m[1], 10));
+  if (explicitBaiMatches.length > 0 && profile.lessonNumber !== null) {
+    if (explicitBaiMatches.includes(profile.lessonNumber)) {
+      return 12;
+    }
+    return -15;
+  }
+
+  let score = 0;
+  const paddedClause = ` ${normClause} `;
+
+  // Khớp nguyên cụm tên bài cốt lõi (nếu đủ dài >= 5 ký tự)
+  if (
+    profile.normalizedCoreTitle.length >= 5 &&
+    paddedClause.includes(` ${profile.normalizedCoreTitle} `)
+  ) {
+    score += 8.0;
+  }
+
+  // Khớp bigram đặc trưng có trọng số IDF trong nhóm
+  for (const bg of profile.bigrams) {
+    if (paddedClause.includes(` ${bg} `)) {
+      const df = bigramDf.get(bg) || 1;
+      score += 4.2 / df;
+    }
+  }
+
+  // Khớp unigram đặc trưng có trọng số IDF trong nhóm
+  for (const ug of profile.unigrams) {
+    if (paddedClause.includes(` ${ug} `)) {
+      const df = unigramDf.get(ug) || 1;
+      score += 1.8 / df;
+    }
+  }
+
+  // Khớp từ đồng nghĩa / ký hiệu chuyên ngành
+  for (const syn of profile.synonyms) {
+    if (syn.length >= 2 && paddedClause.includes(` ${syn} `)) {
+      score += 3.5;
+    }
+  }
+
+  return score;
+}
+
+function buildLessonFallbackOutcome(coreTitle: string): string {
+  const cleanedSubject = coreTitle
+    .replace(/^(?:Giới\s+thiệu(?:\s+về)?|Khái\s+quát(?:\s+về)?|Tìm\s+hiểu(?:\s+về)?)\s+/i, '')
+    .trim();
+  const displayTopic = cleanedSubject || coreTitle;
+  return `Trình bày được nội dung kiến thức trọng tâm về ${displayTopic}.`;
+}
+
+/**
+ * Tách một mệnh đề ghép nhiều ý (ngăn cách bởi dấu phẩy ngoài ngoặc hoặc động từ nhận thức)
+ * NẾU VÀ CHỈ NẾU các mảnh sau tách khớp rõ ràng với >= 2 bài học KHÁC NHAU trong cùng nhóm.
+ */
+function splitCompoundClauseIfMatchesDistinctLessons(
+  clause: string,
+  profiles: LessonMatchProfile[],
+  unigramDf: Map<string, number>,
+  bigramDf: Map<string, number>
+): string[] {
+  if (profiles.length < 2) return [clause];
+
+  const verbBoundaryRegex =
+    /(?:,\s*|\s+và\s+)(?=(?:nêu|trình\s+bày|phân\s+biệt|nhận\s+biết|mô\s+tả|giải\s+thích|vận\s+dụng|thực\s+hiện|sử\s+dụng|xác\s+định|tính\s+toán|tính\s+được|tính\s+|vẽ\s+|so\s+sánh|phân\s+tích|đánh\s+giá|viết\s+|lập\s+|giải\s+|chứng\s+minh|kể\s+tên|thiết\s+lập|khảo\s+sát|chế\s+tạo|điều\s+chế)\b)/i;
+
+  const tryEvaluateSplit = (
+    segments: string[],
+    prependLeadingVerb: boolean
+  ): string[] | null => {
+    if (segments.length < 2) return null;
+    const winners = segments.map((seg) => {
+      let bestIdx = -1;
+      let bestScore = 0;
+      for (let i = 0; i < profiles.length; i++) {
+        const s = scoreClauseAgainstProfile(seg, profiles[i], unigramDf, bigramDf);
+        if (s > bestScore) {
+          bestScore = s;
+          bestIdx = i;
+        }
+      }
+      return { seg, bestIdx, bestScore };
+    });
+
+    const distinctMatchedLessons = new Set(
+      winners.filter((w) => w.bestScore >= 1.8).map((w) => w.bestIdx)
+    );
+    if (distinctMatchedLessons.size < 2) return null;
+
+    // Gộp các mảnh không khớp riêng hoặc là cặp tính từ liền kề ("tính chất vật lí, hóa học của...")
+    const merged: Array<{ text: string; lessonIdx: number }> = [];
+    for (const w of winners) {
+      const prevText = merged.length > 0 ? merged[merged.length - 1].text : '';
+      const isPairedAdjective =
+        /vật\s+l[íy]$/i.test(prevText.trim()) && /^h[oó]a\s+học\b/i.test(w.seg.trim());
+      if (
+        merged.length > 0 &&
+        (isPairedAdjective ||
+          w.bestScore < 1.5 ||
+          w.bestIdx === merged[merged.length - 1].lessonIdx)
+      ) {
+        merged[merged.length - 1].text = `${merged[merged.length - 1].text}, ${w.seg}`;
+      } else {
+        merged.push({ text: w.seg, lessonIdx: w.bestIdx });
+      }
+    }
+
+    if (merged.length < 2) return null;
+
+    // Không chấp nhận tách phẩy nếu tạo ra mảnh quá ngắn / chỉ là 1 danh từ riêng lẻ (VD: "Pháp" từ "ở Anh, Bắc Mỹ, Pháp")
+    if (
+      prependLeadingVerb &&
+      merged.some(
+        (m) =>
+          m.text.trim().length < 10 ||
+          m.text.trim().split(/\s+/).length < 2
+      )
+    ) {
+      return null;
+    }
+
+    if (prependLeadingVerb) {
+      // Nhận diện cụm động từ mở đầu tự nhiên (ưu tiên cụm đầy đủ như "Viết biểu thức tính", "Viết công thức cấu tạo và tính chất của")
+      const leadVerbMatch = merged[0].text.match(
+        /^((?:Viết\s+biểu\s+thức\s+tính|Viết\s+công\s+thức\s+cấu\s+tạo\s+và\s+tính\s+chất\s+của|Tính\s+chất(?:\s+và\s+điều\s+chế)?|Trình\s+bày|Nêu|Mô\s+tả|Giải\s+thích|Xác\s+định|Tính(?!\s+chất)|Phân\s+biệt|Nhận\s+biết|Vận\s+dụng|Sử\s+dụng|Kể\s+tên|Lập)\b(?:\s+được)?)/i
+      );
+      const rawLeadVerb = leadVerbMatch ? leadVerbMatch[1] : '';
+      const safeLeadVerb =
+        rawLeadVerb && !/^(?:Thực\s+hiện|Giải|Viết)$/i.test(rawLeadVerb)
+          ? rawLeadVerb
+          : 'Trình bày và vận dụng';
+
+      const startsWithVerbRegex =
+        /^(?:trình\s+bày|nêu|mô\s+tả|giải\s+thích|xác\s+định|viết|tính|phân\s+biệt|nhận\s+biết|vận\s+dụng|thực\s+hiện|sử\s+dụng|kể\s+tên|lập|giải|vẽ|so\s+sánh|phân\s+tích|đánh\s+giá|chứng\s+minh|khảo\s+sát|tạo|thiết\s+kế|điều\s+chế)\b/i;
+
+      return merged.map((m, idx) => {
+        const body = m.text.trim();
+        if (idx === 0 || startsWithVerbRegex.test(body)) {
+          return body;
+        }
+        return `${safeLeadVerb} ${body.charAt(0).toLowerCase() + body.slice(1)}`;
+      });
+    }
+
+    return merged.map((m) => m.text.trim());
+  };
+
+  const splitByTopLevelComma = (text: string): string[] => {
+    const commaSegments: string[] = [];
+    let buf = '';
+    let depth = 0;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (ch === '(') depth++;
+      else if (ch === ')') depth = Math.max(0, depth - 1);
+      if (ch === ',' && depth === 0) {
+        if (buf.trim()) commaSegments.push(buf.trim());
+        buf = '';
+        continue;
+      }
+      buf += ch;
+    }
+    if (buf.trim()) commaSegments.push(buf.trim());
+    const commaEvaluated = tryEvaluateSplit(commaSegments, true);
+    return commaEvaluated || [text];
+  };
+
+  // Thử 1: Tách theo động từ nhận thức, sau đó kiểm tra tách phẩy trên TỪNG mảnh con
+  const verbSegments = clause
+    .split(verbBoundaryRegex)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 6);
+  const verbEvaluated = tryEvaluateSplit(verbSegments, false);
+  if (verbEvaluated) {
+    return verbEvaluated.flatMap((piece) => splitByTopLevelComma(piece));
+  }
+
+  // Thử 2: Tách theo dấu phẩy ngoài ngoặc đơn
+  return splitByTopLevelComma(clause);
+}
+
+/**
+ * Tách chuỗi YCCĐ gộp theo `;`, xuống dòng hoặc dấu chấm câu ngoài ngoặc.
+ */
+function splitRawGroupTextIntoClauses(rawCleanedGroupText: string): string[] {
+  const topSemi = splitTopLevelByDelimiter(rawCleanedGroupText, false);
+  const result: string[] = [];
+  for (const part of topSemi) {
+    const sub = part
+      .split(
+        /(?:\r?\n+|\.\s+(?=[A-ZĐÁÀẢÃẠĂẮẰẲẴẶÂẤẦẨẪẬÉÈẺẼẸÊẾỀỂỄỆÍÌỈĨỊÓÒỎÕỌÔỐỒỔỖỘƠỚỜỞỠỢÚÙỦŨỤƯỨỪỬỮỰÝỲỶỸỴ]))/
+      )
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 8);
+    result.push(...sub);
+  }
+  return result;
+}
+
+/**
+ * Ánh xạ chính xác các mệnh đề YCCĐ trong một cụm bài học về ĐÚNG từng bài học tương ứng.
+ * Đảm bảo KHÔNG lệch vị trí bài học, KHÔNG dồn YCCĐ của bài khác sang bài này.
+ */
+function assignGroupOutcomesToLessons(
+  individualLessons: Array<{ lessonName: string; periodsCount: number }>,
+  rawCleanedGroupText: string,
+  allSubjectClausesPool: string[]
+): string[] {
+  const n = individualLessons.length;
+  if (n === 0) return [];
+  if (n === 1) {
+    return [rawCleanedGroupText];
+  }
+
+  const assignedByIdx: string[][] = Array.from({ length: n }, () => []);
+  const contentIndices: number[] = [];
+
+  for (let i = 0; i < n; i++) {
+    if (isReviewOrSummaryLesson(individualLessons[i].lessonName)) {
+      assignedByIdx[i].push(
+        `Hệ thống hóa, củng cố kiến thức, kĩ năng trọng tâm của ${individualLessons[i].lessonName}.`
+      );
+    } else {
+      contentIndices.push(i);
+    }
+  }
+
+  if (contentIndices.length === 0) {
+    return assignedByIdx.map((arr, i) =>
+      arr.length > 0
+        ? arr.join('; ')
+        : `Hệ thống hóa và vận dụng kiến thức trọng tâm ${individualLessons[i].lessonName}.`
+    );
+  }
+
+  // Nếu sau khi tách bài Ôn tập chỉ còn đúng 1 bài kiến thức -> toàn bộ YCCĐ sạch thuộc về bài đó
+  if (contentIndices.length === 1) {
+    if (rawCleanedGroupText) {
+      assignedByIdx[contentIndices[0]].push(rawCleanedGroupText);
+    }
+    return assignedByIdx.map((arr, i) =>
+      arr.length > 0
+        ? arr.join('; ')
+        : `Nhận biết, trình bày được kiến thức cơ bản và vận dụng giải quyết vấn đề về ${extractCleanCoreLessonTitle(individualLessons[i].lessonName)}.`
+    );
+  }
+
+  // Xây dựng hồ sơ từ khóa & IDF cho các bài học kiến thức trong nhóm
+  const profiles: LessonMatchProfile[] = contentIndices.map((origIdx, pos) =>
+    buildLessonMatchProfile(individualLessons[origIdx].lessonName, pos)
+  );
+  const unigramDf = new Map<string, number>();
+  const bigramDf = new Map<string, number>();
+  for (const p of profiles) {
+    for (const u of p.unigrams) unigramDf.set(u, (unigramDf.get(u) || 0) + 1);
+    for (const b of p.bigrams) bigramDf.set(b, (bigramDf.get(b) || 0) + 1);
+  }
+
+  // Bước 1: Tách rawCleanedGroupText thành các mệnh đề nguyên tử (có tách sâu nếu 1 mệnh đề ghép 2+ bài)
+  const baseClauses = splitRawGroupTextIntoClauses(rawCleanedGroupText);
+  const clauses: string[] = [];
+  for (const bc of baseClauses) {
+    const splitSubs = splitCompoundClauseIfMatchesDistinctLessons(
+      bc,
+      profiles,
+      unigramDf,
+      bigramDf
+    );
+    clauses.push(...splitSubs);
+  }
+
+  // Bước 2: Tính ma trận điểm ngữ nghĩa score[clauseIdx][profileIdx]
+  const scores: number[][] = clauses.map((c) =>
+    profiles.map((p) => scoreClauseAgainstProfile(c, p, unigramDf, bigramDf))
+  );
+
+  // Pass 1: Ánh xạ các mệnh đề có độ tin cậy ngữ nghĩa cao
+  const clausePrimaryTarget: number[] = new Array(clauses.length).fill(-1);
+  const assignedContent: string[][] = Array.from(
+    { length: profiles.length },
+    () => []
+  );
+
+  for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
+    const rowScores = scores[cIdx];
+    let bestScore = -Infinity;
+    let bestPos = -1;
+    for (let pIdx = 0; pIdx < profiles.length; pIdx++) {
+      if (rowScores[pIdx] > bestScore) {
+        bestScore = rowScores[pIdx];
+        bestPos = pIdx;
+      }
+    }
+
+    if (bestScore >= 1.5 && bestPos !== -1) {
+      // Ưu tiên khớp vị trí 1-1 khi số mệnh đề == số bài và điểm vị trí cIdx rất sát điểm cao nhất
+      if (
+        clauses.length === profiles.length &&
+        rowScores[cIdx] >= 1.5 &&
+        rowScores[cIdx] >= bestScore * 0.85
+      ) {
+        assignedContent[cIdx].push(clauses[cIdx]);
+        clausePrimaryTarget[cIdx] = cIdx;
+        continue;
+      }
+
+      // Gán mệnh đề cho bài khớp nhất (và bài thứ 2 nếu mệnh đề thực sự nhắc trực tiếp cả 2 bài, VD: "Anh, Bắc Mỹ, Pháp")
+      const winners: number[] = [];
+      const threshold = Math.max(1.5, bestScore * 0.72);
+      for (let pIdx = 0; pIdx < profiles.length; pIdx++) {
+        if (rowScores[pIdx] >= threshold) {
+          winners.push(pIdx);
+        }
+      }
+      // Không gán lan tràn cho quá 2 bài trừ khi mọi bài đều có điểm rất cao
+      const cappedWinners =
+        winners.length <= 2
+          ? winners
+          : winners
+              .sort((a, b) => rowScores[b] - rowScores[a])
+              .slice(0, 2);
+
+      for (const w of cappedWinners) {
+        assignedContent[w].push(clauses[cIdx]);
+      }
+      clausePrimaryTarget[cIdx] = bestPos;
+    }
+  }
+
+  // Pass 2: Điền khe đơn điệu 1-1 (VD: LS&ĐL 9: Clause 0->Bài 1, Clause 2->Bài 3, Clause 3->Bài 4 => Clause 1->Bài 2)
+  const anySemanticMatch = clausePrimaryTarget.some((t) => t !== -1);
+  if (!anySemanticMatch && clauses.length === profiles.length) {
+    for (let i = 0; i < clauses.length; i++) {
+      assignedContent[i].push(clauses[i]);
+      clausePrimaryTarget[i] = i;
+    }
+  } else {
+    for (let cIdx = 0; cIdx < clauses.length; cIdx++) {
+      if (clausePrimaryTarget[cIdx] !== -1) continue;
+      // Tìm mốc đã khớp gần nhất bên trái và bên phải
+      let prevC = -1;
+      let prevL = -1;
+      for (let k = cIdx - 1; k >= 0; k--) {
+        if (clausePrimaryTarget[k] !== -1) {
+          prevC = k;
+          prevL = clausePrimaryTarget[k];
+          break;
+        }
+      }
+      let nextC = clauses.length;
+      let nextL = profiles.length;
+      for (let k = cIdx + 1; k < clauses.length; k++) {
+        if (clausePrimaryTarget[k] !== -1) {
+          nextC = k;
+          nextL = clausePrimaryTarget[k];
+          break;
+        }
+      }
+
+      if (nextC - prevC === nextL - prevL) {
+        const targetL = prevL + (cIdx - prevC);
+        if (
+          targetL >= 0 &&
+          targetL < profiles.length &&
+          assignedContent[targetL].length === 0 &&
+          scores[cIdx][targetL] >= 0
+        ) {
+          assignedContent[targetL].push(clauses[cIdx]);
+          clausePrimaryTarget[cIdx] = targetL;
+        }
+      }
+    }
+  }
+
+  // Pass 3: Với các bài học không có mệnh đề tương ứng trong adjustedContent của nhóm
+  // (VD: KHTN 8 Bài 1 bị gộp chung nhóm vật lí, hoặc LS&ĐL 8 Bài 7/Bài 9 không được ghi trong cụm)
+  // -> Ưu tiên tra từ điển DETAILED_LESSON_OUTCOMES_BY_NAME, sau đó tìm trong các cụm khác cùng môn+lớp (chỉ khi khớp rất cao >= 5.5),
+  // cuối cùng sinh YCCĐ chuẩn xác theo đúng tên bài học đó (TUYỆT ĐỐI không gán nhầm YCCĐ bài khác).
+  const singleDf = new Map<string, number>();
+  for (let pIdx = 0; pIdx < profiles.length; pIdx++) {
+    if (assignedContent[pIdx].length > 0) continue;
+    const prof = profiles[pIdx];
+    const normKey = prof.lessonName
+      .replace(/\s*\(\d+\s*tiết[^)]*\)\s*$/i, '')
+      .trim()
+      .toLowerCase();
+    if (DETAILED_LESSON_OUTCOMES_BY_NAME[normKey]) {
+      assignedContent[pIdx].push(
+        DETAILED_LESSON_OUTCOMES_BY_NAME[normKey].join('; ')
+      );
+      continue;
+    }
+
+    // Chỉ mượn mệnh đề từ cụm khác cùng môn & lớp nếu khớp CỰC CHẮC CHẮN (>= 8.0, tức khớp nguyên cụm tên bài hoặc >= 2 cụm từ khóa đặc trưng)
+    let bestPoolClause = '';
+    let bestPoolScore = 0;
+    for (const poolClause of allSubjectClausesPool) {
+      const s = scoreClauseAgainstProfile(poolClause, prof, singleDf, singleDf);
+      if (s > bestPoolScore) {
+        bestPoolScore = s;
+        bestPoolClause = poolClause;
+      }
+    }
+    if (bestPoolScore >= 8.0 && bestPoolClause) {
+      assignedContent[pIdx].push(bestPoolClause);
+    } else {
+      assignedContent[pIdx].push(buildLessonFallbackOutcome(prof.coreTitle));
+    }
+  }
+
+  for (let pIdx = 0; pIdx < profiles.length; pIdx++) {
+    const origIdx = contentIndices[pIdx];
+    assignedByIdx[origIdx] = assignedContent[pIdx];
+  }
+
+  return assignedByIdx.map((arr) => arr.join('; '));
 }
 
 /**
@@ -1188,6 +1919,17 @@ export function getSelectableLessonsForMatrix(
   const extracted: SelectableMatrixLesson[] = [];
   const seenLessonKey = new Set<string>();
 
+  // Gom toàn bộ kho mệnh đề YCCĐ sạch của cùng môn học & khối lớp để hỗ trợ tra cứu bài học bị tách qua 2 học kì
+  const allSubjectClausesPool: string[] = [];
+  matchingTopics.forEach((t) => {
+    (t.lessons || []).forEach((ls) => {
+      const cleaned = cleanLearningOutcomeText(ls.adjustedContent || '');
+      if (cleaned) {
+        allSubjectClausesPool.push(...splitRawGroupTextIntoClauses(cleaned));
+      }
+    });
+  });
+
   matchingTopics.forEach((topic, topicIdx) => {
     const sem: 'HK1' | 'HK2' = topic.semester === 'HK2' ? 'HK2' : 'HK1';
 
@@ -1230,12 +1972,14 @@ export function getSelectableLessonsForMatrix(
           const rawPrefix = prefixColonMatch[1].trim();
           const afterColon = prefixColonMatch[2].trim();
 
-          // Nếu sau dấu `:` bắt đầu bằng "Bài ...", "Unit ...", "Chủ đề ..." hoặc chứa `;` -> rawPrefix chính là tên Chương/Chủ đề
+          // Chỉ tách nếu sau dấu `:` bắt đầu bằng "Bài ...", "Unit ...", "Chủ đề ..." hoặc có `;` ở CẤP NGOÀI NGOẶC
+          const hasTopLevelSemiAfterColon =
+            splitTopLevelByDelimiter(afterColon, false).length > 1;
           if (
             /^(?:Bài|Unit|Tiết|Thực hành|Chủ đề|Phần)(?:\s|[.:\-–(]|$)/i.test(
               afterColon
             ) ||
-            afterColon.includes(';')
+            hasTopLevelSemiAfterColon
           ) {
             lessonsBody = afterColon;
 
@@ -1298,10 +2042,9 @@ export function getSelectableLessonsForMatrix(
         } else if (
           (topic.lessons?.length || 0) > 1 &&
           (/[-_](?:HK1|HK2|C\d)/i.test(topic.chapterCode) ||
-            rawLessonStr.includes(';'))
+            splitTopLevelByDelimiter(rawLessonStr, false).length > 1)
         ) {
           // Trường hợp C: Môn học gom cả Học kì vào 1 CurriculumTopic (VD: Ngữ văn Bài 1..5, KHTN 7-9, GDCD, Lịch sử & Địa lí)
-          // Trong đó mỗi phần tử của topic.lessons là 1 Chủ đề / Bài học lớn độc lập
           const majorBaiMatch = rawLessonStr.match(
             /^(Bài\s+\d+|Chủ đề\s+\d+|Unit\s+\d+)\s*[.:\-–]\s*([^;(]+?)(?:\s*\(\d+\s*tiết[^)]*\))?$/i
           );
@@ -1310,14 +2053,12 @@ export function getSelectableLessonsForMatrix(
               chapterCode: majorBaiMatch[1].trim(),
               chapterTitle: majorBaiMatch[2].trim(),
             };
-          } else if (rawLessonStr.includes(';')) {
-            // Nhiều chủ đề nhỏ hoặc nhiều bài gộp bằng dấu `;`
+          } else if (splitTopLevelByDelimiter(rawLessonStr, false).length > 1) {
             resolvedChapter = {
               chapterCode: `Chủ đề ${lsIdx + 1} (${sem})`,
               chapterTitle:
                 splitChapters[lsIdx]?.chapterTitle ||
-                rawLessonStr
-                  .split(';')[0]
+                splitTopLevelByDelimiter(rawLessonStr, false)[0]
                   .replace(/\s*\(\d+\s*tiết[^)]*\)\s*$/i, '')
                   .trim(),
             };
@@ -1333,21 +2074,23 @@ export function getSelectableLessonsForMatrix(
           resolvedChapter = singleSanitized;
         }
 
-        // Tách lessonsBody thành danh sách từng bài học đơn lẻ
+        // Tách lessonsBody thành danh sách từng bài học đơn lẻ (tôn trọng dấu ngoặc đơn)
         const individualLessons = splitLessonStringIntoIndividualLessons(
           lessonsBody,
           ls.periodsCount || 1
         );
 
-        // Nếu cụm bài học có nhiều bài và adjustedContent có các mệnh đề ngăn cách bởi dấu `;`,
-        // ánh xạ mệnh đề tương ứng cho từng bài học để mỗi bài có Yêu cầu cần đạt sát thực tế nhất
+        // Làm sạch nội dung YCCĐ của cụm bài học (đã bỏ đuôi Định hướng/Lồng ghép/AI chéo bài)
         const rawCleanedGroupText = cleanLearningOutcomeText(
           ls.adjustedContent || ''
         );
-        const groupSemicolonClauses = rawCleanedGroupText
-          .split(/;\s*/)
-          .map((c) => c.trim())
-          .filter((c) => c.length >= 8);
+
+        // Ánh xạ ngữ nghĩa chuẩn xác từng mệnh đề YCCĐ về đúng từng bài học trong cụm
+        const alignedGroupOutcomes = assignGroupOutcomesToLessons(
+          individualLessons,
+          rawCleanedGroupText,
+          allSubjectClausesPool
+        );
 
         for (let itemIdx = 0; itemIdx < individualLessons.length; itemIdx++) {
           const item = individualLessons[itemIdx];
@@ -1355,42 +2098,23 @@ export function getSelectableLessonsForMatrix(
           if (seenLessonKey.has(dedupKey)) continue;
           seenLessonKey.add(dedupKey);
 
-          const matchingLo =
-            topic.learningOutcomes.find(
-              (lo) =>
-                lo.lessonName &&
-                (lo.lessonName
-                  .toLowerCase()
-                  .includes(item.lessonName.toLowerCase()) ||
-                  item.lessonName
-                    .toLowerCase()
-                    .includes(lo.lessonName.toLowerCase()))
-            ) ||
-            topic.learningOutcomes[
-              Math.min(lsIdx, topic.learningOutcomes.length - 1)
-            ] ||
-            topic.learningOutcomes[0];
+          // Chỉ khớp exact normalized lessonName với topic.learningOutcomes (tuyệt đối không fallback chéo sang bài khác!)
+          const normItemName = normalizeLessonTitleForExactMatch(item.lessonName);
+          const matchingLo = topic.learningOutcomes.find(
+            (lo) =>
+              lo.lessonName &&
+              normalizeLessonTitleForExactMatch(lo.lessonName) === normItemName
+          );
 
-          let rawTextForThisLesson =
-            rawCleanedGroupText ||
-            cleanLearningOutcomeText(
-              matchingLo?.description || '',
-              item.lessonName
-            ) ||
-            `Đạt chuẩn kiến thức, kĩ năng bài ${item.lessonName}.`;
-
-          if (
-            individualLessons.length > 1 &&
-            groupSemicolonClauses.length >= individualLessons.length
-          ) {
-            if (itemIdx < individualLessons.length - 1) {
-              rawTextForThisLesson = groupSemicolonClauses[itemIdx];
-            } else {
-              rawTextForThisLesson = groupSemicolonClauses
-                .slice(itemIdx)
-                .join('; ');
-            }
-          }
+          const alignedText = (alignedGroupOutcomes[itemIdx] || '').trim();
+          const rawTextForThisLesson =
+            alignedText ||
+            (matchingLo?.description
+              ? cleanLearningOutcomeText(matchingLo.description, item.lessonName)
+              : '') ||
+            buildLessonFallbackOutcome(
+              extractCleanCoreLessonTitle(item.lessonName)
+            );
 
           const outcomesList = splitLessonOutcomes(
             rawTextForThisLesson,

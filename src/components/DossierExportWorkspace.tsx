@@ -2108,27 +2108,74 @@ export const DossierExportWorkspace: React.FC<DossierExportWorkspaceProps> = ({
                         );
                       }
 
+                      const groupedLessonMap = new Map<
+                        string,
+                        {
+                          lessonKey: string;
+                          lessonName: string;
+                          periodsCount: number;
+                          items: typeof selectedLessons;
+                        }
+                      >();
+                      selectedLessons.forEach((li) => {
+                        const cleanName = (li.lessonName || '')
+                          .trim()
+                          .replace(/\s+/g, ' ');
+                        const lessonKey = (
+                          cleanName ||
+                          li.lessonId ||
+                          li.id.replace(/__yccd-[^_]+$/, '')
+                        ).toLowerCase();
+                        const existing = groupedLessonMap.get(lessonKey);
+                        if (!existing) {
+                          groupedLessonMap.set(lessonKey, {
+                            lessonKey,
+                            lessonName: cleanName || li.lessonName,
+                            periodsCount: li.periodsCount || 1,
+                            items: [li],
+                          });
+                        } else {
+                          existing.items.push(li);
+                          if ((li.periodsCount || 0) > existing.periodsCount) {
+                            existing.periodsCount = li.periodsCount;
+                          }
+                        }
+                      });
+                      const groupedLessons = Array.from(
+                        groupedLessonMap.values()
+                      );
+
                       return (
                         <React.Fragment key={r.id}>
-                          {selectedLessons.map((li, lIdx) => {
+                          {groupedLessons.map((group, lIdx) => {
                             const isFirst = lIdx === 0;
-                            const lessonCells = li.cells || [];
                             let lessonQuestions = 0;
                             let lessonPoints = 0;
+                            const cellTotals = new Map<
+                              string,
+                              { q: number; pts: number }
+                            >();
+
                             activeGroups.forEach((fg) => {
                               LEVEL_COLUMN_DEFINITIONS.forEach((lv) => {
-                                const c = lessonCells.find(
-                                  (cell) =>
-                                    cell.formatGroup === fg &&
-                                    cell.levelColumn === lv.code
-                                );
-                                lessonQuestions += c?.questionCount || 0;
-                                lessonPoints = exactAdd(
-                                  lessonPoints,
-                                  c?.points || 0
-                                );
+                                let q = 0;
+                                let pts = 0;
+                                group.items.forEach((li) => {
+                                  const c = (li.cells || []).find(
+                                    (cell) =>
+                                      cell.formatGroup === fg &&
+                                      cell.levelColumn === lv.code
+                                  );
+                                  q += c?.questionCount || 0;
+                                  pts = exactAdd(pts, c?.points || 0);
+                                });
+                                pts = exactRound(pts);
+                                cellTotals.set(`${fg}__${lv.code}`, { q, pts });
+                                lessonQuestions += q;
+                                lessonPoints = exactAdd(lessonPoints, pts);
                               });
                             });
+                            lessonPoints = exactRound(lessonPoints);
                             const lessonPct =
                               calcSummary.totalPoints > 0
                                 ? exactRound(
@@ -2138,10 +2185,10 @@ export const DossierExportWorkspace: React.FC<DossierExportWorkspaceProps> = ({
                                 : 0;
 
                             return (
-                              <tr key={`${r.id}-${li.id}`}>
+                              <tr key={`${r.id}-${group.lessonKey}`}>
                                 {isFirst && (
                                   <td
-                                    rowSpan={selectedLessons.length}
+                                    rowSpan={groupedLessons.length}
                                     className="border border-slate-800 p-1.5 text-center align-top"
                                   >
                                     {idx + 1}
@@ -2149,7 +2196,7 @@ export const DossierExportWorkspace: React.FC<DossierExportWorkspaceProps> = ({
                                 )}
                                 {isFirst && (
                                   <td
-                                    rowSpan={selectedLessons.length}
+                                    rowSpan={groupedLessons.length}
                                     className="border border-slate-800 p-1.5 font-semibold align-top"
                                   >
                                     {r.chapterCode ? `${r.chapterCode}: ` : ''}
@@ -2157,25 +2204,20 @@ export const DossierExportWorkspace: React.FC<DossierExportWorkspaceProps> = ({
                                   </td>
                                 )}
                                 <td className="border border-slate-800 p-1.5">
-                                  {li.lessonName} ({li.periodsCount} tiết)
+                                  {group.lessonName} ({group.periodsCount} tiết)
                                 </td>
                                 {activeGroups.map((fg) =>
                                   LEVEL_COLUMN_DEFINITIONS.map((lv) => {
-                                    const c = lessonCells.find(
-                                      (cell) =>
-                                        cell.formatGroup === fg &&
-                                        cell.levelColumn === lv.code
+                                    const ct = cellTotals.get(
+                                      `${fg}__${lv.code}`
                                     );
                                     return (
                                       <td
-                                        key={`${r.id}-${li.id}-${fg}-${lv.code}`}
+                                        key={`${r.id}-${group.lessonKey}-${fg}-${lv.code}`}
                                         className="border border-slate-800 p-1 text-center"
                                       >
-                                        {c &&
-                                        (c.questionCount > 0 || c.points > 0)
-                                          ? `${c.questionCount}c (${c.points.toFixed(
-                                              2
-                                            )}đ)`
+                                        {ct && (ct.q > 0 || ct.pts > 0)
+                                          ? `${ct.q}c (${ct.pts.toFixed(2)}đ)`
                                           : '-'}
                                       </td>
                                     );

@@ -457,9 +457,119 @@ export const MatrixAndSpecificationWorkspace: React.FC<
       topics
     );
     const groupsForLoadedMatrix = groupLessonsByChapter(lessonsForLoadedMatrix);
-    const { expanded: normalizedSpecRows } = expandCombinedRowsToSingleChapters(
+    const { expanded: expandedSpecRows } = expandCombinedRowsToSingleChapters(
       loadedSpecRows,
       groupsForLoadedMatrix
+    );
+
+    // Đồng bộ lại YCCĐ chuẩn theo đúng tên bài học cho các ma trận cũ chưa chỉnh sửa thủ công
+    // (khắc phục các ma trận đã lưu từ trước khi sửa lỗi lệch/dồn YCCĐ giữa các bài).
+    const freshLessonByNormName = new Map<string, SelectableMatrixLesson>();
+    for (const fl of lessonsForLoadedMatrix) {
+      const normKey = fl.lessonName
+        .replace(/\s*\(\d+\s*tiết[^)]*\)\s*$/i, '')
+        .trim()
+        .replace(/\s+/g, ' ')
+        .toLowerCase();
+      if (normKey && !freshLessonByNormName.has(normKey)) {
+        freshLessonByNormName.set(normKey, fl);
+      }
+    }
+
+    const normalizedSpecRows: MatrixSpecificationRow[] = expandedSpecRows.map(
+      (row) => {
+        if (
+          !row.lessonItems ||
+          row.lessonItems.length === 0 ||
+          (row.outcomeEditHistory && row.outcomeEditHistory.length > 0)
+        ) {
+          return row;
+        }
+
+        // Nhóm các lessonItems hiện có theo tên bài duy nhất để bảo toàn trạng thái selected và tổng số câu/điểm từng bài
+        const groupedOld = groupLessonItemsByUniqueLesson(row.lessonItems);
+        let changedAny = false;
+        const rebuiltItems: MatrixRowLessonItem[] = [];
+
+        for (const grp of groupedOld) {
+          const normKey = grp.lessonName
+            .replace(/\s*\(\d+\s*tiết[^)]*\)\s*$/i, '')
+            .trim()
+            .replace(/\s+/g, ' ')
+            .toLowerCase();
+          const fresh = freshLessonByNormName.get(normKey);
+          if (!fresh) {
+            rebuiltItems.push(...grp.items);
+            continue;
+          }
+
+          const freshOutcomes =
+            fresh.outcomesList && fresh.outcomesList.length > 0
+              ? fresh.outcomesList
+              : splitLessonOutcomes(fresh.learningOutcomeText, fresh.lessonName);
+          const oldTexts = grp.items.map((it) =>
+            cleanLearningOutcomeText(it.learningOutcomeText, it.lessonName)
+          );
+          const isIdentical =
+            oldTexts.length === freshOutcomes.length &&
+            oldTexts.every((t, idx) => t === freshOutcomes[idx]);
+
+          if (isIdentical) {
+            rebuiltItems.push(...grp.items);
+            continue;
+          }
+
+          changedAny = true;
+          const freshRows = buildOutcomeRowsFromLesson(fresh, grp.selected);
+          // Cộng dồn cells hiện có của bài học này rồi phân bổ lại vào các dòng YCCĐ chuẩn của đúng bài đó
+          const mergedLessonCells = createEmptyCellsForRow().map((emptyC) => {
+            let q = 0;
+            let p = 0;
+            for (const it of grp.items) {
+              const c = getLessonItemCell(
+                it,
+                emptyC.formatGroup,
+                emptyC.levelColumn
+              );
+              q += c.questionCount || 0;
+              p = exactAdd(p, c.points || 0);
+            }
+            return {
+              ...emptyC,
+              questionCount: q,
+              points: exactRound2(p),
+            };
+          });
+          const hasAnyCell = mergedLessonCells.some(
+            (c) => c.questionCount > 0 || c.points > 0
+          );
+          const distributed = hasAnyCell
+            ? distributeRowCellsAcrossLessonItems(mergedLessonCells, freshRows)
+            : freshRows;
+          rebuiltItems.push(...distributed);
+        }
+
+        if (!changedAny) return row;
+
+        const selectedRebuilt = rebuiltItems.filter((li) => li.selected);
+        const fallbackRebuilt =
+          selectedRebuilt.length > 0 ? selectedRebuilt : rebuiltItems;
+        const refreshedOutcomeTexts = Array.from(
+          new Set(
+            fallbackRebuilt
+              .map((li) =>
+                cleanLearningOutcomeText(li.learningOutcomeText, li.lessonName)
+              )
+              .filter(Boolean)
+          )
+        );
+        return {
+          ...row,
+          lessonItems: rebuiltItems,
+          learningOutcomeText:
+            refreshedOutcomeTexts.join('\n') || row.learningOutcomeText,
+        };
+      }
     );
 
     setTemplateCode(defaultTpl);
@@ -680,33 +790,127 @@ export const MatrixAndSpecificationWorkspace: React.FC<
     });
   };
 
-  // Thống kê số bài học duy nhất và tổng số tiết (không cộng trùng số tiết khi 1 bài có nhiều dòng YCCĐ)
-  const getUniqueLessonSummary = (items: MatrixRowLessonItem[]) => {
-    const allLessonMap = new Map<
-      string,
-      { lessonName: string; periodsCount: number; selected: boolean }
-    >();
+  type GroupedMatrixLesson = {
+    lessonKey: string;
+    lessonName: string;
+    periodsCount: number;
+    selected: boolean;
+    items: MatrixRowLessonItem[];
+    selectedItems: MatrixRowLessonItem[];
+  };
+
+  // Khóa định danh bài học duy nhất (theo tên bài đã chuẩn hóa) để không bị lặp tên bài trên Khung Ma trận
+  const getUniqueLessonKey = (li: MatrixRowLessonItem): string => {
+    const normName = (li.lessonName || '')
+      .trim()
+      .replace(/\s+/g, ' ')
+      .toLowerCase();
+    if (normName) return normName;
+    return (li.lessonId || li.id.replace(/__yccd-[^_]+$/, ''))
+      .trim()
+      .toLowerCase();
+  };
+
+  // Gộp các dòng YCCĐ có cùng tên bài học thành 1 hàng duy nhất cho Khung Ma trận Đề kiểm tra
+  const groupLessonItemsByUniqueLesson = (
+    items: MatrixRowLessonItem[]
+  ): GroupedMatrixLesson[] => {
+    const groupMap = new Map<string, GroupedMatrixLesson>();
     for (const li of items) {
-      const lKey = (li.lessonId || li.lessonName || li.id).trim().toLowerCase();
-      const prev = allLessonMap.get(lKey);
-      if (!prev) {
-        allLessonMap.set(lKey, {
-          lessonName: li.lessonName,
+      const lessonKey = getUniqueLessonKey(li);
+      const cleanName = (li.lessonName || '').trim().replace(/\s+/g, ' ');
+      const existing = groupMap.get(lessonKey);
+      if (!existing) {
+        groupMap.set(lessonKey, {
+          lessonKey,
+          lessonName: cleanName || li.lessonName,
           periodsCount: li.periodsCount || 1,
           selected: Boolean(li.selected),
+          items: [li],
+          selectedItems: li.selected ? [li] : [],
         });
-      } else if (li.selected) {
-        prev.selected = true;
+      } else {
+        existing.items.push(li);
+        if (li.selected) {
+          existing.selected = true;
+          existing.selectedItems.push(li);
+        }
+        if ((li.periodsCount || 0) > existing.periodsCount) {
+          existing.periodsCount = li.periodsCount;
+        }
       }
     }
-    const allLessons = Array.from(allLessonMap.values());
-    const selectedLessons = allLessons.filter((l) => l.selected);
+    return Array.from(groupMap.values());
+  };
+
+  const getGroupedLessonCell = (
+    group: GroupedMatrixLesson,
+    fgCode: MatrixFormatGroupCode,
+    lcCode: MatrixLevelColumnCode
+  ): { questionCount: number; points: number } => {
+    const sourceItems = group.selected ? group.selectedItems : group.items;
+    let questionCount = 0;
+    let points = 0;
+    for (const li of sourceItems) {
+      const c = getLessonItemCell(li, fgCode, lcCode);
+      questionCount += c.questionCount || 0;
+      points = exactAdd(points, c.points || 0);
+    }
+    return { questionCount, points: exactRound2(points) };
+  };
+
+  const getGroupedLessonMetrics = (
+    rowId: string,
+    group: GroupedMatrixLesson
+  ) => {
+    const byLevel: Record<
+      MatrixLevelColumnCode,
+      { count: number; points: number }
+    > = {
+      BIET: { count: 0, points: 0 },
+      HIEU: { count: 0, points: 0 },
+      VAN_DUNG: { count: 0, points: 0 },
+    };
+    let totalQuestions = 0;
+    let totalPoints = 0;
+
+    for (const li of group.selectedItems) {
+      const lm = computedSummary.lessonMetrics[`${rowId}__${li.id}`];
+      if (!lm) continue;
+      for (const lc of MATRIX_LEVEL_COLUMNS) {
+        const lv = lm.byLevel[lc.code];
+        byLevel[lc.code].count += lv?.count || 0;
+        byLevel[lc.code].points = exactRound2(
+          exactAdd(byLevel[lc.code].points, lv?.points || 0)
+        );
+      }
+      totalQuestions += lm.totalQuestions || 0;
+      totalPoints = exactRound2(exactAdd(totalPoints, lm.totalPoints || 0));
+    }
+
+    const percentageOfExam =
+      computedSummary.totalPoints > 0
+        ? exactRound2((totalPoints / computedSummary.totalPoints) * 100)
+        : 0;
+
+    return {
+      byLevel,
+      totalQuestions,
+      totalPoints,
+      percentageOfExam,
+    };
+  };
+
+  // Thống kê số bài học duy nhất và tổng số tiết (không cộng trùng số tiết khi 1 bài có nhiều dòng YCCĐ)
+  const getUniqueLessonSummary = (items: MatrixRowLessonItem[]) => {
+    const grouped = groupLessonItemsByUniqueLesson(items);
+    const selectedLessons = grouped.filter((l) => l.selected);
     const totalSelectedPeriods = selectedLessons.reduce(
       (sum, l) => sum + (l.periodsCount || 1),
       0
     );
     return {
-      totalUniqueLessons: allLessons.length,
+      totalUniqueLessons: grouped.length,
       selectedUniqueLessonsCount: selectedLessons.length,
       selectedUniqueLessons: selectedLessons,
       totalSelectedPeriods,
@@ -1042,10 +1246,10 @@ export const MatrixAndSpecificationWorkspace: React.FC<
     }
   };
 
-  // Cập nhật số câu hoặc số điểm trong 1 ô của từng Bài học (lessonItem) và đồng bộ lên dòng Chủ đề / Chương + tổng dạng câu hỏi
+  // Cập nhật số câu hoặc số điểm trong 1 ô của từng Bài học (đã gộp theo tên bài duy nhất) và đồng bộ xuống các dòng YCCĐ + Chủ đề / Chương + tổng dạng câu hỏi
   const handleUpdateLessonCell = (
     rowId: string,
-    lessonItemId: string,
+    lessonItemIds: string[],
     formatGroup: MatrixFormatGroupCode,
     levelColumn: MatrixLevelColumnCode,
     field: 'questionCount' | 'points',
@@ -1053,14 +1257,79 @@ export const MatrixAndSpecificationWorkspace: React.FC<
   ) => {
     const unitRule = scoringRules.find((r) => r.formatGroup === formatGroup);
     const unitPts = unitRule ? unitRule.defaultPointsPerQuestion : 0.25;
+    const idSet = new Set(lessonItemIds);
 
     const nextRows = specRows.map((row) => {
       if (row.id !== rowId) return row;
       const currentItems = getResolvedLessonItemsForRow(row);
+      const groupItems = currentItems.filter((li) => idSet.has(li.id));
+      if (groupItems.length === 0) return row;
+
+      const selectedGroupItems = groupItems.filter((li) => li.selected);
+      const targetItems =
+        selectedGroupItems.length > 0 ? selectedGroupItems : groupItems;
+      const targetIdList = targetItems.map((li) => li.id);
+
+      const assignedCountById = new Map<string, number>();
+      const assignedPointsById = new Map<string, number>();
+
+      if (field === 'questionCount') {
+        const totalCount = Math.max(0, Math.round(rawValue || 0));
+        const n = targetIdList.length;
+        const base = Math.floor(totalCount / n);
+        const rem = totalCount % n;
+        targetIdList.forEach((id, idx) => {
+          const cnt = base + (idx < rem ? 1 : 0);
+          assignedCountById.set(id, cnt);
+          assignedPointsById.set(id, exactMul(cnt, unitPts));
+        });
+      } else {
+        const totalPts = Math.max(0, exactRound2(rawValue || 0));
+        const existingCounts = targetItems.map((li) => {
+          const c = getLessonItemCell(li, formatGroup, levelColumn);
+          return Math.max(0, c.questionCount || 0);
+        });
+        const sumExistingQ = existingCounts.reduce((a, b) => a + b, 0);
+
+        if (sumExistingQ > 0) {
+          const activeIndices = existingCounts
+            .map((q, idx) => (q > 0 ? idx : -1))
+            .filter((idx) => idx >= 0);
+          let allocated = 0;
+          activeIndices.forEach((tIdx, pos) => {
+            const id = targetIdList[tIdx];
+            if (pos === activeIndices.length - 1) {
+              assignedPointsById.set(
+                id,
+                exactRound2(Math.max(0, exactSub(totalPts, allocated)))
+              );
+            } else {
+              const share = exactRound2(
+                (totalPts * existingCounts[tIdx]) / sumExistingQ
+              );
+              allocated = exactAdd(allocated, share);
+              assignedPointsById.set(id, share);
+            }
+          });
+          targetIdList.forEach((id, idx) => {
+            if (!assignedPointsById.has(id)) {
+              assignedPointsById.set(id, 0);
+            }
+            assignedCountById.set(id, existingCounts[idx]);
+          });
+        } else {
+          targetIdList.forEach((id, idx) => {
+            assignedCountById.set(id, 0);
+            assignedPointsById.set(id, idx === 0 ? totalPts : 0);
+          });
+        }
+      }
+
       const nextLessonItems = currentItems.map((li) => {
-        if (li.id !== lessonItemId) return li;
+        if (!idSet.has(li.id)) return li;
         const baseCells =
           li.cells && li.cells.length > 0 ? li.cells : createEmptyCellsForRow();
+        const isTarget = assignedPointsById.has(li.id);
         const nextCells = baseCells.map((cell) => {
           if (
             cell.formatGroup !== formatGroup ||
@@ -1068,20 +1337,20 @@ export const MatrixAndSpecificationWorkspace: React.FC<
           ) {
             return cell;
           }
+          if (!isTarget) {
+            return { ...cell, questionCount: 0, points: 0 };
+          }
           if (field === 'questionCount') {
-            const count = Math.max(0, Math.round(rawValue || 0));
             return {
               ...cell,
-              questionCount: count,
-              points: exactMul(count, unitPts),
-            };
-          } else {
-            const pts = Math.max(0, exactRound2(rawValue || 0));
-            return {
-              ...cell,
-              points: pts,
+              questionCount: assignedCountById.get(li.id) ?? 0,
+              points: assignedPointsById.get(li.id) ?? 0,
             };
           }
+          return {
+            ...cell,
+            points: assignedPointsById.get(li.id) ?? 0,
+          };
         });
         const hasAnyQ = nextCells.some(
           (c) => (c.questionCount || 0) > 0 || (c.points || 0) > 0
@@ -2487,6 +2756,35 @@ export const MatrixAndSpecificationWorkspace: React.FC<
     );
   };
 
+  // Đánh dấu chọn / bỏ chọn toàn bộ các dòng YCCĐ thuộc cùng 1 bài học trên Bảng Ma trận
+  const handleToggleGroupedLesson = (
+    rowId: string,
+    lessonItemIds: string[],
+    nextSelected: boolean
+  ) => {
+    const idSet = new Set(lessonItemIds);
+    setSpecRows((prev) => {
+      const updatedRows = prev
+        .map((row) => {
+          if (row.id !== rowId) return row;
+          const currentItems = getResolvedLessonItemsForRow(row);
+          if (currentItems.length === 0) return row;
+          const nextItems = currentItems.map((li) =>
+            idSet.has(li.id)
+              ? { ...li, selected: nextSelected, cells: undefined }
+              : { ...li, cells: undefined }
+          );
+          return syncRowWithLessonItems(row, nextItems);
+        })
+        .filter((row) => {
+          const items = getResolvedLessonItemsForRow(row);
+          return items.length === 0 || items.some((li) => li.selected);
+        });
+
+      return allocateCellsAcrossSpecRows(updatedRows);
+    });
+  };
+
   // Đánh dấu chọn / bỏ chọn 1 bài học trực tiếp bên trong dòng Chủ đề / Chương (trên Bảng Ma trận hoặc Bản đặc tả)
   // và tự động phân bổ lại câu & điểm trên toàn bảng để luôn khớp 10,00 điểm
   const handleToggleRowLessonItem = (rowId: string, lessonItemId: string) => {
@@ -2543,12 +2841,29 @@ export const MatrixAndSpecificationWorkspace: React.FC<
       prev.map((row) => {
         if (row.id !== rowId) return row;
         const currentItems = getResolvedLessonItemsForRow(row);
+        const targetItem = currentItems.find((li) => li.id === lessonItemId);
         const nextItems = currentItems.map((li) =>
           li.id === lessonItemId
             ? { ...li, learningOutcomeText: nextText }
             : li
         );
-        return syncRowWithLessonItems(row, nextItems);
+        const synced = syncRowWithLessonItems(row, nextItems);
+        const nowStr = new Date().toISOString().slice(0, 16).replace('T', ' ');
+        const nextHistory = [
+          {
+            id: `edit-li-${Date.now()}`,
+            editedAt: nowStr,
+            editorName: authorName || 'Giáo viên bộ môn',
+            previousText: targetItem?.learningOutcomeText || '',
+            newText: nextText,
+            sourceNote: `Chỉnh sửa YCCĐ bài ${targetItem?.lessonName || ''}`.trim(),
+          },
+          ...(row.outcomeEditHistory || []),
+        ];
+        return {
+          ...synced,
+          outcomeEditHistory: nextHistory,
+        };
       })
     );
   };
@@ -2676,14 +2991,7 @@ export const MatrixAndSpecificationWorkspace: React.FC<
           const allTrueItems = (
             currentItems.length > 0
               ? currentItems
-              : cg.lessons.map((ls) => ({
-                  id: ls.id,
-                  lessonName: ls.lessonName,
-                  periodsCount: ls.periodsCount,
-                  learningOutcomeCode: ls.learningOutcomeCode,
-                  learningOutcomeText: ls.learningOutcomeText,
-                  selected: true,
-                }))
+              : cg.lessons.flatMap((ls) => buildOutcomeRowsFromLesson(ls, true))
           ).map((li) => ({ ...li, selected: true, cells: undefined }));
           nextRows[existingIdx] = syncRowWithLessonItems(
             nextRows[existingIdx],
@@ -3228,7 +3536,7 @@ export const MatrixAndSpecificationWorkspace: React.FC<
         const cols = [
           `"${idx + 1}"`,
           `"${row.chapterCode} - ${row.topicTitle.replace(/"/g, '""')}"`,
-          `"${row.knowledgeUnit.replace(/"/g, '""')} — YCCĐ: ${cleanedRowYccd.replace(/"/g, '""')}"`,
+          `"${row.knowledgeUnit.replace(/"/g, '""')}"`,
           `"${getPeriodsForSpecRow(row)}"`,
           `"${cleanedRowYccd.replace(/"/g, '""')}"`,
         ];
@@ -3256,17 +3564,13 @@ export const MatrixAndSpecificationWorkspace: React.FC<
       selectedLessons.forEach((li) => {
         const lm = computedSummary.lessonMetrics[`${row.id}__${li.id}`];
         const yccdText = cleanLearningOutcomeText(
-          li.learningOutcomeText || row.learningOutcomeText,
+          li.learningOutcomeText,
           li.lessonName
         );
-        const multiSuffix =
-          (li.totalOutcomesInLesson || 1) > 1
-            ? ` (YCCĐ ${li.outcomeIndex || 1}/${li.totalOutcomesInLesson})`
-            : '';
         const cols = [
           `"${idx + 1}"`,
           `"${row.chapterCode} - ${row.topicTitle.replace(/"/g, '""')}"`,
-          `"${(li.lessonName + multiSuffix).replace(/"/g, '""')} — YCCĐ: ${yccdText.replace(/"/g, '""')}"`,
+          `"${li.lessonName.replace(/"/g, '""')}"`,
           `"${li.periodsCount}"`,
           `"${yccdText.replace(/"/g, '""')}"`,
         ];
@@ -3314,14 +3618,10 @@ export const MatrixAndSpecificationWorkspace: React.FC<
         );
 
         if (selectedLessons.length === 0) {
-          const cleanRowOutcome = cleanLearningOutcomeText(
-            r.learningOutcomeText,
-            r.knowledgeUnit
-          );
           return `<tr>
             <td>${i + 1}</td>
             <td class="text-left"><strong>${r.chapterCode}: ${r.topicTitle}</strong><br/>(${getPeriodsForSpecRow(r)} tiết)</td>
-            <td class="text-left"><strong>${r.knowledgeUnit}</strong><br/><span>- YCCĐ: ${cleanRowOutcome}</span></td>
+            <td class="text-left"><strong>${r.knowledgeUnit}</strong></td>
             ${MATRIX_FORMAT_GROUPS.map((fg) =>
               MATRIX_LEVEL_COLUMNS.map((lc) => {
                 const c = activeFormatGroups.includes(fg.code)
@@ -3343,30 +3643,25 @@ export const MatrixAndSpecificationWorkspace: React.FC<
           </tr>`;
         }
 
-        return selectedLessons
-          .map((li, lIdx) => {
+        const groupedSelectedLessons =
+          groupLessonItemsByUniqueLesson(selectedLessons);
+
+        return groupedSelectedLessons
+          .map((group, lIdx) => {
             const isFirst = lIdx === 0;
-            const lm = computedSummary.lessonMetrics[`${r.id}__${li.id}`];
-            const cleanOutcome = cleanLearningOutcomeText(
-              li.learningOutcomeText || r.learningOutcomeText,
-              li.lessonName
-            );
-            const outcomeBadge =
-              (li.totalOutcomesInLesson || 1) > 1
-                ? ` <em>(YCCĐ ${li.outcomeIndex || 1}/${li.totalOutcomesInLesson})</em>`
-                : '';
+            const lm = getGroupedLessonMetrics(r.id, group);
             return `<tr>
               ${
                 isFirst
-                  ? `<td rowspan="${selectedLessons.length}">${i + 1}</td>
-                     <td rowspan="${selectedLessons.length}" class="text-left"><strong>${r.chapterCode}: ${r.topicTitle}</strong><br/>(${getPeriodsForSpecRow(r)} tiết)</td>`
+                  ? `<td rowspan="${groupedSelectedLessons.length}">${i + 1}</td>
+                     <td rowspan="${groupedSelectedLessons.length}" class="text-left"><strong>${r.chapterCode}: ${r.topicTitle}</strong><br/>(${getPeriodsForSpecRow(r)} tiết)</td>`
                   : ''
               }
-              <td class="text-left"><strong>${li.lessonName}</strong> (${li.periodsCount} tiết)${outcomeBadge}<br/><span>• YCCĐ: ${cleanOutcome}</span></td>
+              <td class="text-left"><strong>${group.lessonName}</strong> (${group.periodsCount} tiết)</td>
               ${MATRIX_FORMAT_GROUPS.map((fg) =>
                 MATRIX_LEVEL_COLUMNS.map((lc) => {
                   const c = activeFormatGroups.includes(fg.code)
-                    ? getLessonItemCell(li, fg.code, lc.code)
+                    ? getGroupedLessonCell(group, fg.code, lc.code)
                     : { questionCount: 0, points: 0 };
                   return `<td>${
                     c.questionCount > 0
@@ -3375,9 +3670,9 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                   }</td>`;
                 }).join('')
               ).join('')}
-              <td><strong>${lm?.totalQuestions || 0}</strong></td>
-              <td><strong>${(lm?.totalPoints || 0).toFixed(2)}</strong></td>
-              <td><strong>${(lm?.percentageOfExam || 0).toFixed(1)}%</strong></td>
+              <td><strong>${lm.totalQuestions}</strong></td>
+              <td><strong>${lm.totalPoints.toFixed(2)}</strong></td>
+              <td><strong>${lm.percentageOfExam.toFixed(1)}%</strong></td>
             </tr>`;
           })
           .join('');
@@ -3425,10 +3720,7 @@ export const MatrixAndSpecificationWorkspace: React.FC<
             const isFirst = lIdx === 0;
             const lm = computedSummary.lessonMetrics[`${r.id}__${li.id}`];
             const yccdText = formatMathForWordHtml(
-              cleanLearningOutcomeText(
-                li.learningOutcomeText || r.learningOutcomeText,
-                li.lessonName
-              )
+              cleanLearningOutcomeText(li.learningOutcomeText, li.lessonName)
             );
             const outcomeBadge =
               (li.totalOutcomesInLesson || 1) > 1
@@ -5118,11 +5410,11 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                     </th>
                     <th
                       rowSpan={3}
-                      className="border border-slate-700 px-3 py-2 text-left min-w-[320px]"
+                      className="border border-slate-700 px-3 py-2 text-left min-w-[240px]"
                     >
-                      Nội dung / Đơn vị kiến thức & Yêu cầu cần đạt
+                      Nội dung / Đơn vị kiến thức (Từng bài học)
                       <div className="text-[10px] font-normal text-slate-300 mt-0.5">
-                        (Hiển thị bài học & từng Yêu cầu cần đạt trên 1 dòng riêng – đã lược bỏ ký hiệu NLS/AI)
+                        (Hiển thị từng bài học / đơn vị kiến thức)
                       </div>
                     </th>
                     <th
@@ -5254,38 +5546,32 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                       collapsedChapterRows[row.id]
                     );
 
-                    // Nếu Chủ đề / Chương có danh sách bài học & YCCĐ: Mỗi Yêu cầu cần đạt của bài học được hiển thị trên 1 dòng riêng kèm đủ các phần & mức độ câu hỏi
+                    // Nếu Chủ đề / Chương có danh sách bài học: Gộp theo từng bài học duy nhất (không lặp tên bài trên nhiều hàng)
                     if (resolvedLessonItems.length > 0) {
-                      const selectedOnly = resolvedLessonItems.filter(
-                        (li) => li.selected
+                      const groupedLessons =
+                        groupLessonItemsByUniqueLesson(resolvedLessonItems);
+                      const selectedGroups = groupedLessons.filter(
+                        (g) => g.selected
                       );
-                      const displayedLessons =
-                        !showAllLessonsInRow && selectedOnly.length > 0
-                          ? selectedOnly
-                          : resolvedLessonItems;
-                      const spanCount = Math.max(1, displayedLessons.length);
+                      const displayedGroups =
+                        !showAllLessonsInRow && selectedGroups.length > 0
+                          ? selectedGroups
+                          : groupedLessons;
+                      const spanCount = Math.max(1, displayedGroups.length);
 
                       return (
                         <React.Fragment key={row.id}>
-                          {displayedLessons.map((li, lIdx) => {
-                            const lm =
-                              computedSummary.lessonMetrics[
-                                `${row.id}__${li.id}`
-                              ];
-                            const cleanYccdText = cleanLearningOutcomeText(
-                              li.learningOutcomeText || row.learningOutcomeText,
-                              li.lessonName
+                          {displayedGroups.map((group, lIdx) => {
+                            const lm = getGroupedLessonMetrics(row.id, group);
+                            const groupItemIds = group.items.map(
+                              (item) => item.id
                             );
-                            const totalOutcomesForThisLesson =
-                              li.totalOutcomesInLesson || 1;
-                            const outcomeIdxForThisLesson =
-                              li.outcomeIndex || 1;
 
                             return (
                               <tr
-                                key={`${row.id}__${li.id}`}
+                                key={`${row.id}__${group.lessonKey}`}
                                 className={
-                                  li.selected
+                                  group.selected
                                     ? 'hover:bg-slate-50/80'
                                     : 'bg-slate-50/50 opacity-65'
                                 }
@@ -5363,12 +5649,11 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                                             uniqueLessonStats.selectedUniqueLessonsCount
                                           }
                                           /{uniqueLessonStats.totalUniqueLessons}{' '}
-                                          bài ({selectedLessonCount}/
-                                          {resolvedLessonItems.length} dòng YCCĐ)
+                                          bài
                                         </div>
                                         <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-                                          {selectedLessonCount <
-                                            resolvedLessonItems.length && (
+                                          {selectedGroups.length <
+                                            groupedLessons.length && (
                                             <>
                                               <button
                                                 type="button"
@@ -5387,8 +5672,8 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                                               </span>
                                             </>
                                           )}
-                                          {selectedLessonCount <
-                                            resolvedLessonItems.length && (
+                                          {selectedGroups.length <
+                                            groupedLessons.length && (
                                             <>
                                               <button
                                                 type="button"
@@ -5400,11 +5685,11 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                                                 className="font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
                                               >
                                                 {showAllLessonsInRow
-                                                  ? 'Ẩn mục bỏ chọn'
+                                                  ? 'Ẩn bài bỏ chọn'
                                                   : `Hiện cả ${
-                                                      resolvedLessonItems.length -
-                                                      selectedLessonCount
-                                                    } mục bỏ chọn`}
+                                                      groupedLessons.length -
+                                                      selectedGroups.length
+                                                    } bài bỏ chọn`}
                                               </button>
                                               <span className="text-slate-300">
                                                 |
@@ -5426,128 +5711,86 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                                   </>
                                 )}
 
-                                {/* Cột Nội dung / Đơn vị kiến thức: Hiển thị Tên bài học + Yêu cầu cần đạt (đã lược bỏ ký hiệu NLS/AI). Nếu bài có nhiều YCCĐ thì mỗi YCCĐ hiển thị trên 1 dòng riêng */}
-                                <td className="border border-slate-200 p-2 align-top min-w-[300px]">
-                                  <div className="space-y-1.5">
-                                    <div className="flex items-start justify-between gap-2">
-                                      <label className="flex items-start gap-2 cursor-pointer select-none group min-w-0">
-                                        <input
-                                          type="checkbox"
-                                          checked={li.selected}
-                                          onChange={() =>
-                                            handleToggleRowLessonItem(
-                                              row.id,
-                                              li.id
-                                            )
-                                          }
-                                          className="mt-0.5 h-4 w-4 rounded-xs border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
-                                        />
-                                        <div
-                                          className={
-                                            li.selected
-                                              ? 'font-bold text-slate-900 text-xs leading-snug'
-                                              : 'text-slate-400 line-through text-xs leading-snug'
-                                          }
-                                        >
-                                          {li.lessonName}{' '}
-                                          <span className="text-slate-500 font-normal no-underline">
-                                            ({li.periodsCount}t)
-                                          </span>
-                                        </div>
-                                      </label>
-
-                                      <div className="flex items-center gap-1 shrink-0">
-                                        {totalOutcomesForThisLesson > 1 && (
-                                          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                                            YCCĐ {outcomeIdxForThisLesson}/
-                                            {totalOutcomesForThisLesson}
-                                          </span>
-                                        )}
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            handleAddOutcomeRowForLesson(
-                                              row.id,
-                                              li
-                                            )
-                                          }
-                                          className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 cursor-pointer"
-                                          title="Tách / Thêm 1 dòng Yêu cầu cần đạt mới cho bài học này để gán số câu hỏi riêng"
-                                        >
-                                          + YCCĐ
-                                        </button>
-                                        {totalOutcomesForThisLesson > 1 && (
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              handleRemoveOutcomeRowFromLesson(
-                                                row.id,
-                                                li.id
-                                              )
-                                            }
-                                            className="px-1 py-0.5 rounded text-[10px] font-semibold bg-rose-50 text-rose-600 border border-rose-200 hover:bg-rose-100 cursor-pointer"
-                                            title="Xóa dòng Yêu cầu cần đạt này"
-                                          >
-                                            ×
-                                          </button>
-                                        )}
-                                      </div>
-                                    </div>
-
-                                    {/* Hiển thị & cho phép sửa trực tiếp Yêu cầu cần đạt của dòng này (đã lược bỏ ký hiệu NLS/AI) */}
-                                    <div className="pl-6 space-y-1">
-                                      <div className="flex items-center gap-1.5 text-[10px] text-slate-500">
-                                        <span className="font-semibold text-blue-700">
-                                          Yêu cầu cần đạt
-                                          {totalOutcomesForThisLesson > 1
-                                            ? ` #${outcomeIdxForThisLesson}`
-                                            : ''}
-                                          :
-                                        </span>
-                                        {!li.selected && (
-                                          <span className="text-amber-700 bg-amber-50 px-1.5 py-0.2 rounded border border-amber-200 font-medium">
-                                            Đang bỏ chọn
-                                          </span>
-                                        )}
-                                      </div>
-                                      <textarea
-                                        rows={2}
-                                        value={cleanYccdText}
-                                        disabled={!li.selected}
-                                        onChange={(e) =>
-                                          handleUpdateLessonOutcomeText(
+                                {/* Cột Nội dung / Đơn vị kiến thức (Từng bài học) — mỗi bài học chỉ hiển thị 1 hàng duy nhất */}
+                                <td className="border border-slate-200 p-2 align-top min-w-[240px]">
+                                  <div className="space-y-1">
+                                    <label className="flex items-start gap-2 cursor-pointer select-none group min-w-0">
+                                      <input
+                                        type="checkbox"
+                                        checked={group.selected}
+                                        onChange={() =>
+                                          handleToggleGroupedLesson(
                                             row.id,
-                                            li.id,
-                                            e.target.value
+                                            groupItemIds,
+                                            !group.selected
                                           )
                                         }
-                                        placeholder="Nhập yêu cầu cần đạt của bài học..."
-                                        className="w-full text-[11px] leading-relaxed text-slate-800 bg-slate-50/80 hover:bg-white focus:bg-white border border-slate-200 focus:border-blue-400 rounded px-2 py-1 focus:outline-hidden disabled:opacity-60"
+                                        className="mt-0.5 h-4 w-4 rounded-xs border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer shrink-0"
                                       />
-                                    </div>
+                                      <div
+                                        className={
+                                          group.selected
+                                            ? 'font-bold text-slate-900 text-xs leading-snug'
+                                            : 'text-slate-400 line-through text-xs leading-snug'
+                                        }
+                                      >
+                                        {group.lessonName}{' '}
+                                        <span className="text-slate-500 font-normal no-underline">
+                                          ({group.periodsCount}t)
+                                        </span>
+                                      </div>
+                                    </label>
+                                    {!group.selected && (
+                                      <div className="pl-6">
+                                        <span className="inline-block text-[10px] text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 font-medium">
+                                          Đang bỏ chọn
+                                        </span>
+                                      </div>
+                                    )}
                                   </div>
                                 </td>
 
-                                {/* Tương ứng với mỗi bài học: Các câu hỏi của từng phần (Trắc nghiệm nhiều lựa chọn, Đúng - Sai, Trả lời ngắn, Tự luận) x 3 mức độ (Biết, Hiểu, Vận dụng) */}
+                                {/* Tương ứng với mỗi bài học: Tổng câu hỏi của từng phần x 3 mức độ (Biết, Hiểu, Vận dụng) */}
                                 {activeFormatGroups.map((fgCode) =>
                                   MATRIX_LEVEL_COLUMNS.map((lc) => {
-                                    const cell = getLessonItemCell(
-                                      li,
+                                    const cell = getGroupedLessonCell(
+                                      group,
                                       fgCode,
                                       lc.code
                                     );
-                                    const cov =
-                                      computedSummary.cellBankCoverage[
-                                        `${row.id}__${li.id}__${fgCode}__${lc.code}`
-                                      ];
+                                    const availableTotalCount = group.items.reduce(
+                                      (maxAvail, item) => {
+                                        const cov =
+                                          computedSummary.cellBankCoverage[
+                                            `${row.id}__${item.id}__${fgCode}__${lc.code}`
+                                          ];
+                                        return cov
+                                          ? Math.max(
+                                              maxAvail,
+                                              cov.availableTotalCount
+                                            )
+                                          : maxAvail;
+                                      },
+                                      0
+                                    );
+                                    const resolvedAvail =
+                                      group.items.some(
+                                        (item) =>
+                                          Boolean(
+                                            computedSummary.cellBankCoverage[
+                                              `${row.id}__${item.id}__${fgCode}__${lc.code}`
+                                            ]
+                                          )
+                                      )
+                                        ? availableTotalCount
+                                        : 2;
                                     const hasShortage =
                                       cell.questionCount > 0 &&
-                                      cov &&
-                                      cov.shortageCount > 0;
+                                      cell.questionCount > resolvedAvail;
 
                                     return (
                                       <td
-                                        key={`${row.id}-${li.id}-${fgCode}-${lc.code}`}
+                                        key={`${row.id}-${group.lessonKey}-${fgCode}-${lc.code}`}
                                         className={`border border-slate-200 p-1.5 align-top ${
                                           hasShortage
                                             ? 'bg-amber-50/90'
@@ -5562,19 +5805,19 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                                               type="number"
                                               min={0}
                                               max={50}
-                                              disabled={!li.selected}
+                                              disabled={!group.selected}
                                               value={cell.questionCount}
                                               onChange={(e) =>
                                                 handleUpdateLessonCell(
                                                   row.id,
-                                                  li.id,
+                                                  groupItemIds,
                                                   fgCode,
                                                   lc.code,
                                                   'questionCount',
                                                   Number(e.target.value)
                                                 )
                                               }
-                                              title={`Số câu hỏi (${li.lessonName})`}
+                                              title={`Số câu hỏi (${group.lessonName})`}
                                               className="w-14 rounded border border-slate-300 bg-white px-1 py-0.5 text-center font-bold text-slate-900 disabled:bg-slate-100 disabled:text-slate-400"
                                             />
                                             <span className="text-[10px] text-slate-500">
@@ -5587,19 +5830,19 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                                               step="0.25"
                                               min={0}
                                               max={10}
-                                              disabled={!li.selected}
+                                              disabled={!group.selected}
                                               value={cell.points}
                                               onChange={(e) =>
                                                 handleUpdateLessonCell(
                                                   row.id,
-                                                  li.id,
+                                                  groupItemIds,
                                                   fgCode,
                                                   lc.code,
                                                   'points',
                                                   Number(e.target.value)
                                                 )
                                               }
-                                              title={`Số điểm (${li.lessonName})`}
+                                              title={`Số điểm (${group.lessonName})`}
                                               className="w-14 rounded border border-slate-200 bg-white px-1 py-0.5 text-center font-mono text-[11px] text-blue-700 disabled:bg-slate-100 disabled:text-slate-400"
                                             />
                                             <span className="text-[10px] text-slate-500">
@@ -5615,7 +5858,7 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                                                 : 'text-slate-400'
                                             }`}
                                           >
-                                            NH: {cov?.availableTotalCount ?? 2}/
+                                            NH: {resolvedAvail}/
                                             {cell.questionCount}
                                           </div>
                                         </div>
@@ -5626,10 +5869,10 @@ export const MatrixAndSpecificationWorkspace: React.FC<
 
                                 {/* Tổng theo 3 mức độ của từng bài học */}
                                 {MATRIX_LEVEL_COLUMNS.map((lc) => {
-                                  const lv = lm?.byLevel[lc.code];
+                                  const lv = lm.byLevel[lc.code];
                                   return (
                                     <td
-                                      key={`${row.id}-${li.id}-lvl-${lc.code}`}
+                                      key={`${row.id}-${group.lessonKey}-lvl-${lc.code}`}
                                       className="border border-slate-200 px-2 py-2 text-center bg-slate-50 font-mono"
                                     >
                                       <div className="font-bold text-slate-900">
@@ -5643,29 +5886,30 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                                 })}
 
                                 <td className="border border-slate-200 px-2 py-2 text-center font-bold text-slate-900 bg-slate-50">
-                                  {lm?.totalQuestions || 0}
+                                  {lm.totalQuestions}
                                 </td>
                                 <td className="border border-slate-200 px-2 py-2 text-center font-mono font-bold text-blue-700 bg-blue-50/40">
-                                  {(lm?.totalPoints || 0).toFixed(2)}
+                                  {lm.totalPoints.toFixed(2)}
                                 </td>
                                 <td className="border border-slate-200 px-2 py-2 text-center font-mono font-semibold text-slate-800 bg-slate-50">
-                                  {(lm?.percentageOfExam || 0).toFixed(1)}%
+                                  {lm.percentageOfExam.toFixed(1)}%
                                 </td>
                                 <td className="border border-slate-200 px-2 py-2 text-center align-middle">
                                   <button
                                     type="button"
                                     onClick={() =>
-                                      selectedLessonCount > 1
-                                        ? handleToggleRowLessonItem(
+                                      selectedGroups.length > 1
+                                        ? handleToggleGroupedLesson(
                                             row.id,
-                                            li.id
+                                            groupItemIds,
+                                            false
                                           )
                                         : handleRemoveRow(row.id)
                                     }
                                     className="p-1 rounded text-rose-600 hover:bg-rose-50 cursor-pointer"
                                     title={
-                                      selectedLessonCount > 1
-                                        ? `Xóa / bỏ chọn "${li.lessonName}" khỏi bảng`
+                                      selectedGroups.length > 1
+                                        ? `Xóa / bỏ chọn "${group.lessonName}" khỏi bảng`
                                         : `Xóa Chủ đề "${row.chapterCode}" khỏi bảng`
                                     }
                                   >
@@ -5724,7 +5968,7 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                             className="w-full text-xs font-semibold text-slate-900 bg-white border border-slate-200 rounded p-1.5"
                           />
                         </td>
-                        <td className="border border-slate-200 p-2 align-top space-y-2">
+                        <td className="border border-slate-200 p-2 align-top">
                           <textarea
                             rows={2}
                             value={row.knowledgeUnit}
@@ -5740,32 +5984,6 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                             placeholder="Tên bài học / Đơn vị kiến thức"
                             className="w-full text-xs font-semibold text-slate-900 bg-white border border-slate-200 rounded p-1.5"
                           />
-                          <div className="space-y-1">
-                            <div className="text-[10px] font-semibold text-blue-700">
-                              Yêu cầu cần đạt (đã lược bỏ ký hiệu NLS/AI):
-                            </div>
-                            <textarea
-                              rows={2}
-                              value={cleanLearningOutcomeText(
-                                row.learningOutcomeText,
-                                row.knowledgeUnit
-                              )}
-                              onChange={(e) =>
-                                setSpecRows((prev) =>
-                                  prev.map((r) =>
-                                    r.id === row.id
-                                      ? {
-                                          ...r,
-                                          learningOutcomeText: e.target.value,
-                                        }
-                                      : r
-                                  )
-                                )
-                              }
-                              placeholder="Yêu cầu cần đạt của bài học..."
-                              className="w-full text-[11px] leading-relaxed text-slate-800 bg-slate-50 border border-slate-200 rounded p-1.5"
-                            />
-                          </div>
                         </td>
 
                         {/* Các ô nhập Số câu & Điểm theo từng dạng và mức độ */}
@@ -6307,7 +6525,7 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                         const lm =
                           computedSummary.lessonMetrics[`${row.id}__${li.id}`];
                         const lessonYccdText = cleanLearningOutcomeText(
-                          li.learningOutcomeText || row.learningOutcomeText,
+                          li.learningOutcomeText,
                           li.lessonName
                         );
                         const totalOutcomesForThisLesson =
@@ -6387,14 +6605,39 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                                     </span>
                                   </span>
                                 </label>
-                                {totalOutcomesForThisLesson > 1 && (
-                                  <div className="pl-5">
+                                <div className="pl-5 flex flex-wrap items-center gap-1">
+                                  {totalOutcomesForThisLesson > 1 && (
                                     <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
                                       YCCĐ {outcomeIdxForThisLesson}/
                                       {totalOutcomesForThisLesson}
                                     </span>
-                                  </div>
-                                )}
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleAddOutcomeRowForLesson(row.id, li)
+                                    }
+                                    className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 cursor-pointer"
+                                    title="Tách / Thêm 1 dòng Yêu cầu cần đạt mới cho bài học này"
+                                  >
+                                    + YCCĐ
+                                  </button>
+                                  {totalOutcomesForThisLesson > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleRemoveOutcomeRowFromLesson(
+                                          row.id,
+                                          li.id
+                                        )
+                                      }
+                                      className="px-1 py-0.5 rounded text-[10px] font-semibold bg-rose-50 text-rose-600 border border-rose-200 hover:bg-rose-100 cursor-pointer"
+                                      title="Xóa dòng Yêu cầu cần đạt này"
+                                    >
+                                      ×
+                                    </button>
+                                  )}
+                                </div>
                               </div>
                             </td>
                             <td className="border border-slate-200 p-2.5 align-top space-y-1.5">
@@ -6674,17 +6917,19 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                       );
                     }
 
+                    const groupedSelectedLessons =
+                      groupLessonItemsByUniqueLesson(selectedLessons);
+
                     return (
                       <React.Fragment key={r.id}>
-                        {selectedLessons.map((li, lIdx) => {
+                        {groupedSelectedLessons.map((group, lIdx) => {
                           const isFirst = lIdx === 0;
-                          const lm =
-                            computedSummary.lessonMetrics[`${r.id}__${li.id}`];
+                          const lm = getGroupedLessonMetrics(r.id, group);
                           return (
-                            <tr key={`a4-${r.id}-${li.id}`}>
+                            <tr key={`a4-${r.id}-${group.lessonKey}`}>
                               {isFirst && (
                                 <td
-                                  rowSpan={selectedLessons.length}
+                                  rowSpan={groupedSelectedLessons.length}
                                   className="border border-slate-800 px-2 py-1.5 text-center align-top"
                                 >
                                   {i + 1}
@@ -6692,7 +6937,7 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                               )}
                               {isFirst && (
                                 <td
-                                  rowSpan={selectedLessons.length}
+                                  rowSpan={groupedSelectedLessons.length}
                                   className="border border-slate-800 px-2 py-1.5 font-semibold align-top"
                                 >
                                   {r.chapterCode}: {r.topicTitle}
@@ -6700,30 +6945,19 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                               )}
                               <td className="border border-slate-800 px-2 py-1.5">
                                 <div className="font-semibold">
-                                  {li.lessonName} ({li.periodsCount} tiết)
-                                  {(li.totalOutcomesInLesson || 1) > 1
-                                    ? ` — YCCĐ ${li.outcomeIndex || 1}/${li.totalOutcomesInLesson}`
-                                    : ''}
-                                </div>
-                                <div className="text-slate-700 mt-0.5">
-                                  • YCCĐ:{' '}
-                                  {cleanLearningOutcomeText(
-                                    li.learningOutcomeText ||
-                                      r.learningOutcomeText,
-                                    li.lessonName
-                                  )}
+                                  {group.lessonName} ({group.periodsCount} tiết)
                                 </div>
                               </td>
                               {activeFormatGroups.map((fgCode) =>
                                 MATRIX_LEVEL_COLUMNS.map((lc) => {
-                                  const c = getLessonItemCell(
-                                    li,
+                                  const c = getGroupedLessonCell(
+                                    group,
                                     fgCode,
                                     lc.code
                                   );
                                   return (
                                     <td
-                                      key={`a4-cell-${r.id}-${li.id}-${fgCode}-${lc.code}`}
+                                      key={`a4-cell-${r.id}-${group.lessonKey}-${fgCode}-${lc.code}`}
                                       className="border border-slate-800 px-1.5 py-1.5 text-center font-mono"
                                     >
                                       {c.questionCount > 0
@@ -6734,13 +6968,13 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                                 })
                               )}
                               <td className="border border-slate-800 px-2 py-1.5 text-center font-bold">
-                                {lm?.totalQuestions || 0}
+                                {lm.totalQuestions}
                               </td>
                               <td className="border border-slate-800 px-2 py-1.5 text-center font-bold">
-                                {(lm?.totalPoints || 0).toFixed(2)}
+                                {lm.totalPoints.toFixed(2)}
                               </td>
                               <td className="border border-slate-800 px-2 py-1.5 text-center font-bold">
-                                {(lm?.percentageOfExam || 0).toFixed(1)}%
+                                {lm.percentageOfExam.toFixed(1)}%
                               </td>
                             </tr>
                           );
@@ -6920,8 +7154,10 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                             computedSummary.lessonMetrics[`${r.id}__${li.id}`];
                           const yccdCode =
                             li.learningOutcomeCode || r.learningOutcomeCode;
-                          const yccdText =
-                            li.learningOutcomeText || r.learningOutcomeText;
+                          const yccdText = cleanLearningOutcomeText(
+                            li.learningOutcomeText,
+                            li.lessonName
+                          );
                           return (
                             <tr key={`a4-spec-${r.id}-${li.id}`}>
                               {isFirst && (
@@ -6950,11 +7186,7 @@ export const MatrixAndSpecificationWorkspace: React.FC<
                                   : ''}
                               </td>
                               <td className="border border-slate-800 px-2 py-1.5">
-                                {cleanLearningOutcomeText(
-                                  li.learningOutcomeText ||
-                                    r.learningOutcomeText,
-                                  li.lessonName
-                                )}
+                                {yccdText}
                               </td>
                               {MATRIX_FORMAT_GROUPS.map((fg) =>
                                 MATRIX_LEVEL_COLUMNS.map((lc) => {
