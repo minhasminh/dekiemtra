@@ -497,6 +497,9 @@ export const EduTestLoginWorkspace: React.FC<EduTestLoginWorkspaceProps> = ({
           <p className="text-xs font-semibold tracking-wider text-indigo-300 uppercase mt-1">
             NGÂN HÀNG ĐỀ KIỂM TRA THÔNG MINH
           </p>
+          <p className="text-sm font-medium text-slate-200 mt-1.5">
+            Trường Tiểu học và Trung học cơ sở Nguyễn Đình Anh
+          </p>
         </div>
 
         {/* Biểu mẫu đăng nhập */}
@@ -622,7 +625,7 @@ export const EduTestLoginWorkspace: React.FC<EduTestLoginWorkspaceProps> = ({
             </div>
             <div className="relative flex justify-center text-xs">
               <span className="bg-white px-3 text-slate-500 font-medium">
-                hoặc đăng nhập nhanh qua Firebase
+                hoặc đăng nhập nhanh qua Google
               </span>
             </div>
           </div>
