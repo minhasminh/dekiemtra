@@ -410,7 +410,9 @@ function buildDirectFirebaseSession(
   fbUser: FirebaseUser,
   rememberMe: boolean
 ): AuthenticatedUserSession {
-  const email = String(fbUser.email || '').trim();
+  const email = String(
+    fbUser.email || fbUser.providerData?.find((p) => p?.email)?.email || ''
+  ).trim();
   const username = (email.split('@')[0] || 'teacher').trim();
   const fullName = String(fbUser.displayName || username || 'Giáo viên').trim();
   const isBootstrapPrincipal = email.toLowerCase() === 'phanducquy24@gmail.com';
@@ -471,7 +473,10 @@ export async function loginWithGoogleFirebase(rememberMe: boolean): Promise<Auth
 
   try {
     const fbUser = await signInWithGoogleFirebase();
-    if (!fbUser || !fbUser.email) {
+    const resolvedEmail = String(
+      fbUser?.email || fbUser?.providerData?.find((p) => p?.email)?.email || ''
+    ).trim();
+    if (!fbUser || !resolvedEmail) {
       return {
         ok: false,
         noticeCode: 'INVALID_CREDENTIALS',

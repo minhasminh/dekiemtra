@@ -775,8 +775,15 @@ export async function runComprehensiveFirebaseConnectionAudit(): Promise<Compreh
 
 export async function signInWithGoogleFirebase(): Promise<FirebaseUser> {
   const provider = new GoogleAuthProvider();
+  provider.addScope('email');
+  provider.addScope('profile');
+  provider.setCustomParameters({ prompt: 'select_account' });
   const cred = await signInWithPopup(auth, provider);
   if (cred.user) {
+    const resolvedEmail =
+      cred.user.email ||
+      cred.user.providerData?.find((p) => p?.email)?.email ||
+      '';
     const nowIso = new Date().toISOString();
     try {
       await setDoc(
@@ -784,13 +791,13 @@ export async function signInWithGoogleFirebase(): Promise<FirebaseUser> {
         {
           id: cred.user.uid,
           schoolId: 'SCHOOL_A',
-          username: (cred.user.email || 'user').split('@')[0].slice(0, 64),
-          fullName: (cred.user.displayName || cred.user.email || 'Giáo viên').slice(
+          username: (resolvedEmail || 'user').split('@')[0].slice(0, 64),
+          fullName: (cred.user.displayName || resolvedEmail || 'Giáo viên').slice(
             0,
             128
           ),
           roles:
-            cred.user.email === 'phanducquy24@gmail.com'
+            resolvedEmail.toLowerCase() === 'phanducquy24@gmail.com'
               ? 'SYSTEM_ADMIN,PRINCIPAL'
               : 'TEACHER',
           departmentName: 'Ban Giám hiệu và quản trị',

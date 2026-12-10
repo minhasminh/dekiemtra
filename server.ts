@@ -10469,6 +10469,7 @@ Hãy trả về danh sách các nhận định chuyên môn (aiFindings) nếu p
     uid?: string;
     email?: string;
     emailVerified?: boolean;
+    isGoogleProvider?: boolean;
     displayName?: string;
     reason?: string;
   }> {
@@ -10487,7 +10488,13 @@ Hãy trả về danh sách các nhận định chuyên môn (aiFindings) nếu p
       email?: string;
       email_verified?: boolean;
       name?: string;
-      firebase?: { identities?: { email?: string[] } };
+      firebase?: {
+        identities?: {
+          email?: string[];
+          'google.com'?: string[];
+        };
+        sign_in_provider?: string;
+      };
     };
     try {
       header = JSON.parse(Buffer.from(headerB64, 'base64url').toString('utf8'));
@@ -10548,11 +10555,23 @@ Hãy trả về danh sách các nhận định chuyên môn (aiFindings) nếu p
       return { ok: false, reason: 'MISSING_EMAIL' };
     }
 
+    const signInProvider = String(payload.firebase?.sign_in_provider || '')
+      .trim()
+      .toLowerCase();
+    const hasGoogleIdentity =
+      Array.isArray(payload.firebase?.identities?.['google.com']) &&
+      payload.firebase.identities['google.com'].length > 0;
+    const isGoogleProvider = signInProvider === 'google.com' && hasGoogleIdentity;
+
     return {
       ok: true,
       uid: payload.sub,
       email: emailFromToken,
-      emailVerified: payload.email_verified !== false,
+      // Firebase Auth có thể để email_verified=false với tài khoản Google/Gmail khi bật chế độ
+      // nhiều tài khoản cùng email hoặc tài khoản liên kết; chữ ký RS256 với sign_in_provider='google.com'
+      // đã chứng thực trực tiếp bởi Google OAuth. Với provider khác (vd password), vẫn bắt buộc email_verified === true.
+      emailVerified: payload.email_verified === true || isGoogleProvider,
+      isGoogleProvider,
       displayName: String(payload.name || '').trim(),
     };
   }
@@ -10601,7 +10620,7 @@ Hãy trả về danh sách các nhận định chuyên môn (aiFindings) nếu p
     let verifiedEmail = '';
     let verifiedUid = '';
     let verifiedDisplayName = '';
-    let emailVerifiedFlag = true;
+    let emailVerifiedFlag = false;
     let verificationReason = '';
 
     // Bước 1: Xác thực chữ ký mật mã RS256 trực tiếp bằng chứng thư công khai X.509 của Google (không bị chặn Referer API key)
@@ -10611,7 +10630,7 @@ Hãy trả về danh sách các nhận định chuyên môn (aiFindings) nếu p
         verifiedEmail = jwtResult.email;
         verifiedUid = jwtResult.uid || '';
         verifiedDisplayName = jwtResult.displayName || '';
-        emailVerifiedFlag = jwtResult.emailVerified !== false;
+        emailVerifiedFlag = jwtResult.emailVerified === true || jwtResult.isGoogleProvider === true;
       } else {
         verificationReason = jwtResult.reason || 'JWT_VERIFY_FAILED';
       }
@@ -10635,30 +10654,45 @@ Hãy trả về danh sách các nhận định chuyên môn (aiFindings) nếu p
               body: JSON.stringify({ idToken }),
             }
           );
-        const lookupJson = (await lookupRes.json().catch(() => null)) as {
-          users?: Array<{
-            localId?: string;
-            email?: string;
-            emailVerified?: boolean;
-            displayName?: string;
-            disabled?: boolean;
-            providerUserInfo?: Array<{ email?: string; displayName?: string }>;
-          }>;
-        } | null;
-        const fbUser = Array.isArray(lookupJson?.users) ? lookupJson.users[0] : null;
-        const resolvedEmail = String(
-          fbUser?.email || fbUser?.providerUserInfo?.[0]?.email || ''
-        )
-          .trim()
-          .toLowerCase();
-        if (lookupRes.ok && fbUser && resolvedEmail && !fbUser.disabled) {
-          verifiedEmail = resolvedEmail;
-          verifiedUid = String(fbUser.localId || '').trim();
-          verifiedDisplayName = String(
-            fbUser.displayName || fbUser.providerUserInfo?.[0]?.displayName || ''
-          ).trim();
-          emailVerifiedFlag = fbUser.emailVerified !== false;
-        }
+          const lookupJson = (await lookupRes.json().catch(() => null)) as {
+            users?: Array<{
+              localId?: string;
+              email?: string;
+              emailVerified?: boolean;
+              displayName?: string;
+              disabled?: boolean;
+              providerUserInfo?: Array<{
+                providerId?: string;
+                email?: string;
+                displayName?: string;
+              }>;
+            }>;
+          } | null;
+          const fbUser = Array.isArray(lookupJson?.users) ? lookupJson.users[0] : null;
+          const googleProviderInfo = Array.isArray(fbUser?.providerUserInfo)
+            ? fbUser.providerUserInfo.find(
+                (p) => String(p?.providerId || '').trim().toLowerCase() === 'google.com'
+              )
+            : undefined;
+          const resolvedEmail = String(
+            googleProviderInfo?.email ||
+              fbUser?.email ||
+              fbUser?.providerUserInfo?.[0]?.email ||
+              ''
+          )
+            .trim()
+            .toLowerCase();
+          if (lookupRes.ok && fbUser && resolvedEmail && !fbUser.disabled) {
+            verifiedEmail = resolvedEmail;
+            verifiedUid = String(fbUser.localId || '').trim();
+            verifiedDisplayName = String(
+              fbUser.displayName ||
+                googleProviderInfo?.displayName ||
+                fbUser.providerUserInfo?.[0]?.displayName ||
+                ''
+            ).trim();
+            emailVerifiedFlag = fbUser.emailVerified === true || Boolean(googleProviderInfo);
+          }
         } catch {
           // giữ nguyên verificationReason
         }
