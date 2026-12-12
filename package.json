@@ -9,7 +9,7 @@
   },
   "scripts": {
     "dev": "tsx server.ts",
-    "build": "vite build",
+    "build": "exec env UV_THREADPOOL_SIZE=1 RAYON_NUM_THREADS=1 RAYON_RS_NUM_CPUS=1 TOKIO_WORKER_THREADS=1 ROLLDOWN_WORKER_THREADS=1 ROLLDOWN_MAX_BLOCKING_THREADS=1 OMP_NUM_THREADS=1 node --v8-pool-size=1 scripts/build.mjs",
     "start": "node server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
