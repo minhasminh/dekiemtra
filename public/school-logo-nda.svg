@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="240" height="240" role="img" aria-label="Logo Trường TH và THCS Nguyễn Đình Anh - Đan Điền">
+  <defs>
+    <radialGradient id="diamondBg" cx="50%" cy="48%" r="62%">
+      <stop offset="0%" stop-color="#F2FAFF" />
+      <stop offset="55%" stop-color="#D4F0FF" />
+      <stop offset="100%" stop-color="#AEE0FC" />
+    </radialGradient>
+    <path id="schoolArchTextPath" d="M 62.5 123 A 58 58 0 1 1 177.5 123" />
+  </defs>
+
+  <!-- Crisp white outer rim so the navy diamond border reads cleanly on dark or light backgrounds -->
+  <polygon
+    points="120,4 236,120 120,236 4,120"
+    fill="#FFFFFF"
+  />
+
+  <!-- Outer dark blue diamond frame -->
+  <polygon
+    points="120,8 232,120 120,232 8,120"
+    fill="url(#diamondBg)"
+    stroke="#0A1B8A"
+    stroke-width="4.2"
+    stroke-linejoin="miter"
+  />
+
+  <!-- Inner double diamond border -->
+  <polygon
+    points="120,16 224,120 120,224 16,120"
+    fill="none"
+    stroke="#0A1B8A"
+    stroke-width="1.8"
+    stroke-linejoin="miter"
+  />
+
+  <!-- Circular emblem ring (yellow band with red outer & inner borders) -->
+  <circle cx="120" cy="113" r="66" fill="#FFE600" stroke="#E51919" stroke-width="3.2" />
+  <circle cx="120" cy="113" r="49" fill="#FFFFFF" stroke="#E51919" stroke-width="2.6" />
+
+  <!-- Curved school name along the yellow circular band -->
+  <text
+    fill="#0A1B8A"
+    font-family="'Arial Narrow', 'Roboto Condensed', 'Helvetica Neue', Arial, sans-serif"
+    font-size="11.2"
+    font-weight="900"
+    letter-spacing="0.25"
+  >
+    <textPath href="#schoolArchTextPath" startOffset="50%" text-anchor="middle">
+      TRƯỜNG TH&amp;THCS NGUYỄN ĐÌNH ANH
+    </textPath>
+  </text>
+
+  <!-- School pavilion / gate inside the white circle -->
+  <!-- Top red roof tier -->
+  <polygon points="110,73 130,73 142,84 98,84" fill="#E51919" />
+  <!-- Upper navy frieze -->
+  <rect x="104" y="84" width="32" height="7" fill="#0A1B8A" />
+  <!-- Main wider red roof tier -->
+  <polygon points="92,91 148,91 163,104 77,104" fill="#E51919" />
+  <!-- Four navy vertical pillars -->
+  <rect x="86" y="104" width="9" height="31" fill="#0A1B8A" />
+  <rect x="100" y="104" width="8" height="31" fill="#0A1B8A" />
+  <rect x="132" y="104" width="8" height="31" fill="#0A1B8A" />
+  <rect x="145" y="104" width="9" height="31" fill="#0A1B8A" />
+
+  <!-- Yellow swallowtail ribbons (left & right behind the open book) -->
+  <polygon
+    points="75,127 38,125 53,143 43,161 78,159"
+    fill="#FFE600"
+    stroke="#0A1B8A"
+    stroke-width="2.8"
+    stroke-linejoin="round"
+  />
+  <polygon
+    points="165,127 202,125 187,143 197,161 162,159"
+    fill="#FFE600"
+    stroke="#0A1B8A"
+    stroke-width="2.8"
+    stroke-linejoin="round"
+  />
+
+  <!-- Open Book dark blue cover / outer base -->
+  <path
+    d="M 65 128 C 82 122 106 125 120 135 C 134 125 158 122 175 128 L 169 167 C 154 162 133 165 120 176 C 107 165 86 162 71 167 Z"
+    fill="#0A1B8A"
+    stroke="#0A1B8A"
+    stroke-width="2"
+    stroke-linejoin="round"
+  />
+
+  <!-- Open Book secondary page edge layer -->
+  <path
+    d="M 68 126 C 85 120 107 123 120 133 C 133 123 155 120 172 126 L 167 163 C 153 158 133 161 120 171 C 107 161 87 158 73 163 Z"
+    fill="#FFFFFF"
+    stroke="#0A1B8A"
+    stroke-width="2.2"
+    stroke-linejoin="round"
+  />
+
+  <!-- Open Book inner white pages -->
+  <path
+    d="M 73 125 C 88 120 108 123 120 133 L 120 167 C 108 158 89 156 76 160 Z"
+    fill="#FFFFFF"
+    stroke="#0A1B8A"
+    stroke-width="2"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M 167 125 C 152 120 132 123 120 133 L 120 167 C 132 158 151 156 164 160 Z"
+    fill="#FFFFFF"
+    stroke="#0A1B8A"
+    stroke-width="2"
+    stroke-linejoin="round"
+  />
+
+  <!-- Book text: ĐAN | ĐIỀN -->
+  <text
+    x="97"
+    y="151"
+    text-anchor="middle"
+    fill="#E51919"
+    font-family="'Arial Narrow', 'Roboto Condensed', 'Helvetica Neue', Arial, sans-serif"
+    font-size="18.5"
+    font-weight="900"
+    letter-spacing="-0.3"
+  >ĐAN</text>
+  <text
+    x="143"
+    y="151"
+    text-anchor="middle"
+    fill="#E51919"
+    font-family="'Arial Narrow', 'Roboto Condensed', 'Helvetica Neue', Arial, sans-serif"
+    font-size="18.5"
+    font-weight="900"
+    letter-spacing="-0.3"
+  >ĐIỀN</text>
+</svg>

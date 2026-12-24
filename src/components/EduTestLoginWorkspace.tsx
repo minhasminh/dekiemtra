@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
 import {
-  BookOpen,
   Eye,
   EyeOff,
   Lock,
@@ -388,11 +387,13 @@ export const EduTestLoginWorkspace: React.FC<EduTestLoginWorkspaceProps> = ({
         <div className="w-full max-w-2xl bg-white border border-slate-200 rounded-2xl shadow-sm overflow-hidden">
           <div className="px-6 py-5 border-b border-slate-200 flex items-center justify-between bg-slate-900 text-white">
             <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-indigo-600 flex items-center justify-center">
-                <BookOpen className="w-5 h-5 text-white" />
-              </div>
+              <img
+                src="/school-logo-nda.svg"
+                alt="Logo Trường Tiểu học và Trung học cơ sở Nguyễn Đình Anh"
+                className="w-11 h-11 object-contain shrink-0 drop-shadow-sm"
+              />
               <div>
-                <div className="text-sm font-bold tracking-wide">EDU TEST AI</div>
+                <div className="text-sm font-bold tracking-wide">NGÂN HÀNG ĐỀ KIỂM TRA</div>
                 <div className="text-xs text-slate-300">Chọn đơn vị trường học làm việc</div>
               </div>
             </div>
@@ -489,15 +490,16 @@ export const EduTestLoginWorkspace: React.FC<EduTestLoginWorkspaceProps> = ({
     <div className="min-h-screen bg-slate-100 flex flex-col justify-center items-center px-4 py-10">
       <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl shadow-lg overflow-hidden">
         {/* Header thương hiệu chính thức */}
-        <div className="bg-slate-900 px-8 py-7 text-center text-white border-b border-slate-800">
-          <div className="w-12 h-12 rounded-2xl bg-indigo-600 flex items-center justify-center mx-auto mb-3 shadow-md shadow-indigo-950/50">
-            <BookOpen className="w-6 h-6 text-white" />
-          </div>
-          <h1 className="text-xl font-bold tracking-tight text-white">EDU TEST AI</h1>
-          <p className="text-xs font-semibold tracking-wider text-indigo-300 uppercase mt-1">
-            NGÂN HÀNG ĐỀ KIỂM TRA THÔNG MINH
-          </p>
-          <p className="text-sm font-medium text-slate-200 mt-1.5">
+        <div className="bg-white px-8 py-7 text-center text-black border-b border-slate-200">
+          <img
+            src="/school-logo-nda.svg"
+            alt="Logo Trường Tiểu học và Trung học cơ sở Nguyễn Đình Anh"
+            className="w-24 h-24 object-contain mx-auto mb-3"
+          />
+          <h1 className="text-xl font-bold tracking-wide text-black uppercase">
+            NGÂN HÀNG ĐỀ KIỂM TRA
+          </h1>
+          <p className="text-sm font-medium text-black mt-1.5">
             Trường Tiểu học và Trung học cơ sở Nguyễn Đình Anh
           </p>
         </div>

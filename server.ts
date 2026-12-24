@@ -10724,9 +10724,45 @@ Hãy trả về danh sách các nhận định chuyên môn (aiFindings) nếu p
     const nowIso = now.toISOString();
 
     const foundLookup = findUserByIdentifierSafelyOnBackend(verifiedEmail);
-    let activeUser = foundLookup.user;
+    const activeUser = foundLookup.user as
+      | (typeof foundLookup.user & { createdBy?: string })
+      | undefined;
 
-    if (activeUser && (activeUser.status === 'DISABLED' || activeUser.status === 'LOCKED')) {
+    if (!activeUser || activeUser.createdBy === 'firebase-google-auth') {
+      appendAuditLog({
+        schoolId: 'SCHOOL_A',
+        actorUserId: 'unverified-google-user',
+        actorName: verifiedDisplayName || verifiedEmail,
+        actorRoles: ['GUEST'],
+        action: 'LOGIN',
+        targetType: 'AUTH_SESSION',
+        targetId: verifiedEmail,
+        summary: `Từ chối đăng nhập Google Firebase: email ${verifiedEmail} chưa được Quản trị viên tạo tài khoản trên hệ thống.`,
+        httpStatus: 403,
+        status: 'DENIED',
+      });
+      res.status(403).json({
+        ok: false,
+        noticeCode: 'NO_ACCESS_PERMISSION',
+        message:
+          'Tài khoản Google này chưa được Quản trị viên cấp phép trên hệ thống. Chỉ tài khoản do Admin tạo mới được phép đăng nhập bằng Google Email.',
+      });
+      return;
+    }
+
+    if (activeUser.status === 'DISABLED' || activeUser.status === 'LOCKED') {
+      appendAuditLog({
+        schoolId: activeUser.schoolId,
+        actorUserId: activeUser.id,
+        actorName: activeUser.fullName,
+        actorRoles: activeUser.roles,
+        action: 'LOGIN',
+        targetType: 'AUTH_SESSION',
+        targetId: activeUser.id,
+        summary: `Từ chối đăng nhập Google Firebase do tài khoản bị vô hiệu hóa/tạm khóa (${verifiedEmail}).`,
+        httpStatus: 403,
+        status: 'DENIED',
+      });
       res.status(403).json({
         ok: false,
         noticeCode: 'ACCOUNT_DISABLED',
@@ -10736,37 +10772,26 @@ Hãy trả về danh sách các nhận định chuyên môn (aiFindings) nếu p
       return;
     }
 
-    if (!activeUser) {
-      // Nếu email Google đã xác minh chưa có trong danh sách sẵn, cấp hồ sơ Giáo viên cơ bản để sử dụng hệ thống an toàn
-      const newUsername = verifiedEmail.split('@')[0].replace(/[^a-z0-9._-]/gi, '') || 'teacher';
-      const fbPwdHash = hashPasswordPBKDF2(
-        crypto.randomBytes(24).toString('hex'),
-        `salt_fb_${Date.now()}`
-      );
-      const createdUser = {
-        id: `user-fb-${verifiedUid || Date.now()}`,
-        schoolId: 'SCHOOL_A',
-        username: newUsername,
-        email: verifiedEmail,
-        fullName: verifiedDisplayName || newUsername,
-        positionTitle: 'Giáo viên',
-        passwordHashAlgorithm: 'PBKDF2-SHA256-100000',
-        passwordHashFull: fbPwdHash.fullHash,
-        passwordHashPreview: fbPwdHash.preview,
-        roles: ['TEACHER'],
-        departmentName: 'Tổ Chuyên môn',
-        assignedSubjects: ['Toán', 'Tin học'],
-        assignedGrades: [1, 2, 3, 4, 5, 6, 7, 8, 9],
-        assignedSecretExamIds: [] as string[],
-        createdBy: 'firebase-google-auth',
-        createdAt: nowIso,
-        updatedAt: nowIso,
-        status: 'ACTIVE',
-        lastLoginAt: nowIso,
-        loginHistory: [] as Record<string, unknown>[],
-      };
-      multiTenantDb.collections.Users.push(createdUser);
-      activeUser = createdUser;
+    if (activeUser.status === 'PENDING' || activeUser.status === 'UNACTIVATED') {
+      appendAuditLog({
+        schoolId: activeUser.schoolId,
+        actorUserId: activeUser.id,
+        actorName: activeUser.fullName,
+        actorRoles: activeUser.roles,
+        action: 'LOGIN',
+        targetType: 'AUTH_SESSION',
+        targetId: activeUser.id,
+        summary: `Từ chối đăng nhập Google Firebase do tài khoản chưa kích hoạt (${verifiedEmail}).`,
+        httpStatus: 403,
+        status: 'DENIED',
+      });
+      res.status(403).json({
+        ok: false,
+        noticeCode: 'ACCOUNT_NOT_ACTIVATED',
+        message:
+          'Tài khoản của bạn chưa được kích hoạt. Vui lòng liên hệ Quản trị viên nhà trường để hoàn tất kích hoạt.',
+      });
+      return;
     }
 
     const ttlMs = rememberMe ? 30 * 24 * 60 * 60 * 1000 : 8 * 60 * 60 * 1000;

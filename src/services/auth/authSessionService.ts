@@ -477,6 +477,7 @@ export async function loginWithGoogleFirebase(rememberMe: boolean): Promise<Auth
       fbUser?.email || fbUser?.providerData?.find((p) => p?.email)?.email || ''
     ).trim();
     if (!fbUser || !resolvedEmail) {
+      await signOutFirebase().catch(() => {});
       return {
         ok: false,
         noticeCode: 'INVALID_CREDENTIALS',
@@ -486,7 +487,7 @@ export async function loginWithGoogleFirebase(rememberMe: boolean): Promise<Auth
 
     const idToken = await fbUser.getIdToken(true);
 
-    // Ưu tiên trao đổi ID Token với Backend Node.js để ánh xạ đúng vai trò trong 66 tài khoản trường học
+    // Bắt buộc xác thực qua Backend để đảm bảo chỉ tài khoản do Admin tạo mới được đăng nhập bằng Google Email
     try {
       const res = await fetch(resolveApiUrl('/api/auth/firebase-google-session'), {
         method: 'POST',
@@ -494,32 +495,35 @@ export async function loginWithGoogleFirebase(rememberMe: boolean): Promise<Auth
         body: JSON.stringify({ idToken, rememberMe }),
       });
       const data = await parseJsonOrNull(res);
-      if (data && res.status !== 404) {
-        if (res.ok && data.ok && data.session) {
-          const session = data.session as AuthenticatedUserSession;
-          saveSessionToken(session.sessionToken, Boolean(rememberMe));
-          return {
-            ok: true,
-            message: String(data.message || 'Đăng nhập bằng Google thành công.'),
-            session,
-          };
-        }
+      if (res.ok && data?.ok && data?.session) {
+        const session = data.session as AuthenticatedUserSession;
+        saveSessionToken(session.sessionToken, Boolean(rememberMe));
         return {
-          ok: false,
-          noticeCode: (data.noticeCode as AuthNoticeCode) || 'INVALID_CREDENTIALS',
-          message: String(data.message || 'Không thể xác thực tài khoản Google trên hệ thống.'),
+          ok: true,
+          message: String(data.message || 'Đăng nhập bằng Google thành công.'),
+          session,
         };
       }
-    } catch {
-      // Nếu hosting đang ở chế độ web tĩnh (không có Backend Node.js), chuyển sang phiên Firebase Auth trực tiếp đã xác thực bởi Google
-    }
 
-    const directSession = buildDirectFirebaseSession(fbUser, rememberMe);
-    return {
-      ok: true,
-      message: 'Đăng nhập thành công qua tài khoản Google Firebase.',
-      session: directSession,
-    };
+      // Đăng xuất ngay khỏi Firebase Auth nếu email Google không có trong danh sách tài khoản do Admin tạo hoặc bị từ chối
+      await signOutFirebase().catch(() => {});
+      return {
+        ok: false,
+        noticeCode: (data?.noticeCode as AuthNoticeCode) || 'NO_ACCESS_PERMISSION',
+        message: String(
+          data?.message ||
+            'Tài khoản Google này chưa được Quản trị viên cấp phép trên hệ thống. Chỉ tài khoản do Admin tạo mới được phép đăng nhập bằng Google Email.'
+        ),
+      };
+    } catch {
+      await signOutFirebase().catch(() => {});
+      return {
+        ok: false,
+        noticeCode: 'NETWORK_DISCONNECTED',
+        message:
+          'Không thể kết nối máy chủ để kiểm tra quyền tài khoản Google. Chỉ tài khoản do Admin tạo và được máy chủ xác thực mới được phép đăng nhập.',
+      };
+    }
   } catch (err: unknown) {
     const code =
       err && typeof err === 'object' && 'code' in err
@@ -642,11 +646,23 @@ export async function restoreAuthSession(): Promise<AuthenticatedUserSession | n
     }
   }
 
-  // Hỗ trợ tự khôi phục phiên Google Firebase (kể cả trên hosting web tĩnh)
+  // Chỉ khôi phục phiên Google Firebase sau khi Backend xác nhận email thuộc tài khoản do Admin tạo
   try {
     const fbUser = await waitForFirebaseAuthUser(1800);
-    if (fbUser && fbUser.email) {
-      return buildDirectFirebaseSession(fbUser, rememberMe || true);
+    if (fbUser) {
+      const idToken = await fbUser.getIdToken(true);
+      const res = await fetch(resolveApiUrl('/api/auth/firebase-google-session'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken, rememberMe: rememberMe || true }),
+      });
+      const data = await parseJsonOrNull(res);
+      if (res.ok && data?.ok && data?.session) {
+        const session = data.session as AuthenticatedUserSession;
+        saveSessionToken(session.sessionToken, Boolean(rememberMe || true));
+        return session;
+      }
+      await signOutFirebase().catch(() => {});
     }
   } catch {
     // ignore

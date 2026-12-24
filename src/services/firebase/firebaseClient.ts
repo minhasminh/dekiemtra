@@ -779,40 +779,6 @@ export async function signInWithGoogleFirebase(): Promise<FirebaseUser> {
   provider.addScope('profile');
   provider.setCustomParameters({ prompt: 'select_account' });
   const cred = await signInWithPopup(auth, provider);
-  if (cred.user) {
-    const resolvedEmail =
-      cred.user.email ||
-      cred.user.providerData?.find((p) => p?.email)?.email ||
-      '';
-    const nowIso = new Date().toISOString();
-    try {
-      await setDoc(
-        doc(db, 'users', cred.user.uid),
-        {
-          id: cred.user.uid,
-          schoolId: 'SCHOOL_A',
-          username: (resolvedEmail || 'user').split('@')[0].slice(0, 64),
-          fullName: (cred.user.displayName || resolvedEmail || 'Giáo viên').slice(
-            0,
-            128
-          ),
-          roles:
-            resolvedEmail.toLowerCase() === 'phanducquy24@gmail.com'
-              ? 'SYSTEM_ADMIN,PRINCIPAL'
-              : 'TEACHER',
-          departmentName: 'Ban Giám hiệu và quản trị',
-          assignedSubjects: 'Toán,Tiếng Việt,Khoa học tự nhiên',
-          status: 'ACTIVE',
-          createdBy: cred.user.uid,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        },
-        { merge: true }
-      );
-    } catch (error) {
-      console.warn('Firestore profile sync notice:', error);
-    }
-  }
   return cred.user;
 }
 
