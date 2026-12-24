@@ -496,12 +496,12 @@ export const EduTestLoginWorkspace: React.FC<EduTestLoginWorkspaceProps> = ({
             alt="Logo Trường Tiểu học và Trung học cơ sở Nguyễn Đình Anh"
             className="w-24 h-24 object-contain mx-auto mb-3"
           />
-          <h1 className="text-xl font-bold tracking-wide text-black uppercase">
-            NGÂN HÀNG ĐỀ KIỂM TRA
-          </h1>
-          <p className="text-sm font-medium text-black mt-1.5">
-            Trường Tiểu học và Trung học cơ sở Nguyễn Đình Anh
+          <p className="text-sm font-normal text-black">
+            Trường TH&amp;THCS Nguyễn Đình Anh
           </p>
+          <h1 className="text-xl font-bold tracking-tight text-black mt-1">
+            Ngân hàng đề kiểm tra
+          </h1>
         </div>
 
         {/* Biểu mẫu đăng nhập */}
